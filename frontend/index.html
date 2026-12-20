@@ -1,31 +1,12 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GISFY Demo Application</title>
 </head>
 <body>
-  <h1>GISFY Demo Application</h1>
-  <p id="status">Checking backend...</p>
-  <button id="check">Check API</button>
-  <pre id="result"></pre>
-  <script>
-    async function checkApi() {
-      const status = document.getElementById("status");
-      const result = document.getElementById("result");
-      try {
-        const response = await fetch("/api");
-        const data = await response.json();
-        status.textContent = "Backend connected";
-        result.textContent = JSON.stringify(data, null, 2);
-      } catch (error) {
-        status.textContent = "Could not reach backend";
-        result.textContent = error.message;
-      }
-    }
-    document.getElementById("check").addEventListener("click", checkApi);
-    checkApi();
-  </script>
+  <div id="root"></div>
+  <script type="module" src="/src/main.jsx"></script>
 </body>
 </html>
