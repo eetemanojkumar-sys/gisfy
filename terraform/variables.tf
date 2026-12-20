@@ -19,3 +19,8 @@ variable "ssh_allowed_cidr" {
   description = "Your public IP with /32, allowed to SSH to EC2"
   type        = string
 }
+
+variable "ec2_key_name" {
+  description = "Existing EC2 key pair name in the selected AWS region"
+  type        = string
+}
