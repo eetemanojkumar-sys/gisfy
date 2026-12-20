@@ -1,3 +1,4 @@
-aws_region      = "ap-south-1"
-allowed_db_cidr = "203.0.113.10/32"
-db_password     = "CHANGE_THIS_TO_A_STRONG_PASSWORD"
+aws_region       = "ap-south-1"
+ssh_allowed_cidr = "198.51.100.20/32"
+allowed_db_cidr  = "198.51.100.20/32"
+db_password      = "CHANGE_THIS_TO_A_STRONG_PASSWORD"
