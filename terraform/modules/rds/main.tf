@@ -1,10 +1,18 @@
 resource "aws_security_group" "db" {
   name        = "${var.name}-rds-sg"
-  description = "Allow PostgreSQL only from the configured client IP"
+  description = "Allow PostgreSQL from the EC2 app server and approved client IP"
   vpc_id      = var.vpc_id
 
   ingress {
-    description = "PostgreSQL from approved client IP"
+    description     = "PostgreSQL from EC2 app server"
+    from_port       = 5432
+    to_port         = 5432
+    protocol        = "tcp"
+    security_groups = [var.app_security_group_id]
+  }
+
+  ingress {
+    description = "Optional PostgreSQL access from approved client IP"
     from_port   = 5432
     to_port     = 5432
     protocol    = "tcp"
@@ -17,6 +25,8 @@ resource "aws_security_group" "db" {
     protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
+
+  tags = { Name = "${var.name}-rds-sg" }
 }
 
 resource "aws_db_subnet_group" "this" {
