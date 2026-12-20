@@ -1,6 +1,6 @@
 # GISFY DevOps Assignment – Beginner-Friendly Demo
 
-A small React-style static frontend (served by Nginx), Node.js/Express API, and PostgreSQL application packaged with Docker and deployed to Kubernetes.
+A small React frontend (built with Vite and served by Nginx), Node.js/Express API, and PostgreSQL application packaged with Docker and deployed to Kubernetes.
 
 ## Architecture
 - Frontend: Nginx serving a simple HTML page and proxying /api to the backend.
