@@ -20,7 +20,7 @@ Copy the example variables file and update the values:
 cd terraform
 cp terraform.tfvars.example terraform.tfvars
 ```
-Set both CIDR values to your own public IP followed by `/32`. Set a strong database password. Never commit `terraform.tfvars`.
+Set `ec2_key_name` to an existing EC2 key pair in `ap-south-1`. Set both CIDR values to your own public IP followed by `/32`, and set a strong database password. Never commit `terraform.tfvars`.
 
 Then run:
 ```bash
@@ -56,7 +56,7 @@ SSH into the instance (replace the key file and IP):
 ```bash
 ssh -i your-key.pem ubuntu@EC2_PUBLIC_IP
 ```
-If you use an existing key pair, make sure that key is available to you and that the instance is configured to use it. The Terraform example currently does not create or select a key pair automatically; add your key pair name to the EC2 module before applying if you need SSH key access.
+The `ec2_key_name` value in `terraform.tfvars` must match an existing EC2 key pair in the selected AWS region. Keep its `.pem` file private.
 
 Create a Docker network:
 ```bash
@@ -106,7 +106,7 @@ The included PV/PVC is for application upload files. RDS manages its own databas
 On every push to `main`, GitHub Actions builds and pushes the frontend and backend images. Add repository secrets named `DOCKER_USERNAME` and `DOCKER_PASSWORD` (use a Docker Hub access token). After a successful workflow, update the EC2 containers or Kubernetes deployment to use the new image tag.
 
 ## Important notes
-- The Terraform EC2 module needs an EC2 key pair configured before you can SSH. The current module does not create a key pair.
+- The Terraform EC2 module attaches the existing key pair specified by `ec2_key_name`; it does not create a key pair.
 - The RDS instance is publicly addressable for this simple demo, but its security group restricts access to the configured IP and EC2 security group. For production, use private subnets and private connectivity.
 - Protect the RDS password and Terraform state. Terraform state may contain sensitive values.
 - Minikube is a local Kubernetes demo cluster; it is not an AWS-managed EKS cluster.
