@@ -18,7 +18,6 @@ module "rds" {
   name                  = "gisfy-demo"
   subnet_ids            = module.vpc.public_subnet_ids
   vpc_id                = module.vpc.vpc_id
-  allowed_db_cidr       = var.allowed_db_cidr
   app_security_group_id = module.ec2.security_group_id
   db_password           = var.db_password
 }

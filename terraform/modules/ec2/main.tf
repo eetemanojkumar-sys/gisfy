@@ -46,7 +46,7 @@ resource "aws_security_group" "app" {
 
 resource "aws_instance" "app" {
   ami                         = data.aws_ami.ubuntu.id
-  instance_type               = "m7i.xlarge"
+  instance_type               = "m7i-flex.large"
   subnet_id                   = var.subnet_id
   key_name                    = var.key_name
   vpc_security_group_ids      = [aws_security_group.app.id]

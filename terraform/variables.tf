@@ -10,11 +10,6 @@ variable "db_password" {
   sensitive   = true
 }
 
-variable "allowed_db_cidr" {
-  description = "Optional direct database access from your public IP (/32)"
-  type        = string
-}
-
 variable "ssh_allowed_cidr" {
   description = "Your public IP with /32, allowed to SSH to EC2"
   type        = string

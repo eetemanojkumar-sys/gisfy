@@ -11,14 +11,6 @@ resource "aws_security_group" "db" {
     security_groups = [var.app_security_group_id]
   }
 
-  ingress {
-    description = "Optional PostgreSQL access from approved client IP"
-    from_port   = 5432
-    to_port     = 5432
-    protocol    = "tcp"
-    cidr_blocks = [var.allowed_db_cidr]
-  }
-
   egress {
     from_port   = 0
     to_port     = 0
@@ -46,7 +38,7 @@ resource "aws_db_instance" "this" {
   port                    = 5432
   db_subnet_group_name    = aws_db_subnet_group.this.name
   vpc_security_group_ids  = [aws_security_group.db.id]
-  publicly_accessible     = true
+  publicly_accessible     = false
   skip_final_snapshot     = true
   deletion_protection     = false
   backup_retention_period = 1
