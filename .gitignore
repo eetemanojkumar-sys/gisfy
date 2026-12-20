@@ -1,0 +1,8 @@
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+terraform/*.tfplan
+k8s/secret.yaml
+.env
+node_modules/
