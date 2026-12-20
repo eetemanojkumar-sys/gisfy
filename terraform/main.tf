@@ -10,6 +10,7 @@ module "ec2" {
   vpc_id           = module.vpc.vpc_id
   subnet_id        = module.vpc.public_subnet_ids[0]
   ssh_allowed_cidr = var.ssh_allowed_cidr
+  key_name         = var.ec2_key_name
 }
 
 module "rds" {
