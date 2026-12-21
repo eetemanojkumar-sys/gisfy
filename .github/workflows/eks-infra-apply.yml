@@ -77,14 +77,15 @@ jobs:
             terraform import -input=false "$RESOURCE" "$LOG_GROUP"
           fi
 
-          echo "Verifying Terraform state entry..."
-          terraform state show "$RESOURCE"
+          echo "Clearing the stale taint marker..."
+          terraform untaint "$RESOURCE"
 
-          echo "Removing stale taint marker if present..."
-          if terraform state list | grep -Fqx -- "$RESOURCE"; then
-            terraform untaint "$RESOURCE" || {
-              echo "Resource is not tainted; continuing."
-            }
+          echo "Verifying Terraform state entry is no longer tainted..."
+          STATE_DETAILS="$(terraform state show "$RESOURCE")"
+          printf '%s\n' "$STATE_DETAILS"
+          if printf '%s\n' "$STATE_DETAILS" | grep -Fq '(tainted)'; then
+            echo "ERROR: CloudWatch log group is still tainted."
+            exit 1
           fi
 
       - name: Terraform Format Check
@@ -95,6 +96,18 @@ jobs:
 
       - name: Create reviewed execution plan
         run: terraform plan -input=false -out=tfplan
+
+      - name: Block plans that destroy or replace resources
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > tfplan.json
+          DELETIONS="$(jq -r '[.resource_changes[]? | select(.change.actions | index("delete")) | .address] | .[]' tfplan.json)"
+          if [ -n "$DELETIONS" ]; then
+            echo "ERROR: The plan contains resource deletions/replacements. Apply is blocked:"
+            printf '%s\n' "$DELETIONS"
+            exit 1
+          fi
+          echo "Safety check passed: no resources will be destroyed or replaced."
 
       - name: Apply reviewed execution plan
         run: terraform apply -input=false -auto-approve tfplan
