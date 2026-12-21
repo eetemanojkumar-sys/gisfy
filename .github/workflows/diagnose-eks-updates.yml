@@ -1,0 +1,121 @@
+name: Diagnose GISFY EKS updates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  EKS_CLUSTER_NAME: gisfy-demo-eks
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Inspect cluster and all update histories
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== CLUSTER STATUS AND VPC CONFIG ====="
+          aws eks describe-cluster \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --query 'cluster.{status:status,version:version,resourcesVpcConfig:resourcesVpcConfig}' \
+            --output json
+
+          echo "===== CLUSTER UPDATE HISTORY ====="
+          CLUSTER_UPDATES="$(aws eks list-updates \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --output json)"
+          echo "$CLUSTER_UPDATES"
+
+          while IFS= read -r UPDATE_ID; do
+            [ -n "$UPDATE_ID" ] || continue
+            echo "----- Cluster update: $UPDATE_ID -----"
+            aws eks describe-update \
+              --name "$EKS_CLUSTER_NAME" \
+              --region "$AWS_REGION" \
+              --update-id "$UPDATE_ID" \
+              --output json
+          done < <(jq -r '.updateIds[]?' <<< "$CLUSTER_UPDATES")
+
+          echo "===== NODE GROUP UPDATE HISTORIES ====="
+          NODEGROUPS="$(aws eks list-nodegroups \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --output json)"
+          echo "$NODEGROUPS"
+
+          while IFS= read -r NODEGROUP; do
+            [ -n "$NODEGROUP" ] || continue
+            echo "----- Node group: $NODEGROUP -----"
+            aws eks describe-nodegroup \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --nodegroup-name "$NODEGROUP" \
+              --region "$AWS_REGION" \
+              --query 'nodegroup.{status:status,health:health}' \
+              --output json
+            UPDATES="$(aws eks list-updates \
+              --name "$EKS_CLUSTER_NAME" \
+              --nodegroup-name "$NODEGROUP" \
+              --region "$AWS_REGION" \
+              --output json)"
+            echo "$UPDATES"
+            while IFS= read -r UPDATE_ID; do
+              [ -n "$UPDATE_ID" ] || continue
+              echo "----- Node group update: $UPDATE_ID -----"
+              aws eks describe-update \
+                --name "$EKS_CLUSTER_NAME" \
+                --nodegroup-name "$NODEGROUP" \
+                --region "$AWS_REGION" \
+                --update-id "$UPDATE_ID" \
+                --output json
+            done < <(jq -r '.updateIds[]?' <<< "$UPDATES")
+          done < <(jq -r '.nodegroups[]?' <<< "$NODEGROUPS")
+
+          echo "===== ADD-ON UPDATE HISTORIES ====="
+          ADDONS="$(aws eks list-addons \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --output json)"
+          echo "$ADDONS"
+
+          while IFS= read -r ADDON; do
+            [ -n "$ADDON" ] || continue
+            echo "----- Add-on: $ADDON -----"
+            aws eks describe-addon \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --addon-name "$ADDON" \
+              --region "$AWS_REGION" \
+              --query 'addon.{status:status,health:health,modifiedAt:modifiedAt}' \
+              --output json
+            UPDATES="$(aws eks list-updates \
+              --name "$EKS_CLUSTER_NAME" \
+              --addon-name "$ADDON" \
+              --region "$AWS_REGION" \
+              --output json)"
+            echo "$UPDATES"
+            while IFS= read -r UPDATE_ID; do
+              [ -n "$UPDATE_ID" ] || continue
+              echo "----- Add-on update: $UPDATE_ID -----"
+              aws eks describe-update \
+                --name "$EKS_CLUSTER_NAME" \
+                --addon-name "$ADDON" \
+                --region "$AWS_REGION" \
+                --update-id "$UPDATE_ID" \
+                --output json
+            done < <(jq -r '.updateIds[]?' <<< "$UPDATES")
+          done < <(jq -r '.addons[]?' <<< "$ADDONS")
+
+          echo "===== DIAGNOSTICS COMPLETE — NO AWS RESOURCES MODIFIED ====="
