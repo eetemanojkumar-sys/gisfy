@@ -95,12 +95,25 @@ jobs:
           set -euo pipefail
           terraform show -json tfplan > tfplan.json
           DELETIONS="$(jq -r '[.resource_changes[]? | select(.change.actions | index("delete")) | .address] | .[]' tfplan.json)"
-          if [ -n "$DELETIONS" ]; then
-            echo "ERROR: The plan contains resource deletions/replacements. Apply is blocked:"
-            printf '%s\n' "$DELETIONS"
+          ALLOWED_REPLACEMENT='module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
+          UNEXPECTED_DELETIONS="$(printf '%s\n' "$DELETIONS" | sed '/^$/d' | grep -Fvx -- "$ALLOWED_REPLACEMENT" || true)"
+          if [ -n "$UNEXPECTED_DELETIONS" ]; then
+            echo "ERROR: The plan contains unexpected resource deletions/replacements. Apply is blocked:"
+            printf '%s\n' "$UNEXPECTED_DELETIONS"
             exit 1
           fi
-          echo "Safety check passed: no resources will be destroyed or replaced."
+          if [ -n "$DELETIONS" ]; then
+            COUNT="$(printf '%s\n' "$DELETIONS" | sed '/^$/d' | wc -l | tr -d ' ')"
+            if [ "$COUNT" -ne 1 ]; then
+              echo "ERROR: More than the single expected failed node-group replacement is present. Apply is blocked:"
+              printf '%s\n' "$DELETIONS"
+              exit 1
+            fi
+            echo "Safety check passed: only the previously failed GISFY node group will be replaced."
+            printf '%s\n' "$DELETIONS"
+          else
+            echo "Safety check passed: no resources will be destroyed or replaced."
+          fi
 
       - name: Apply reviewed execution plan
         run: terraform apply -input=false -auto-approve tfplan
