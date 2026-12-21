@@ -130,7 +130,14 @@ jobs:
                 return "$rc"
               fi
               [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS to accept the endpoint configuration update"; return 1; }
-              echo "EKS still has another update in progress; retrying configuration request in 20 seconds."
+              echo "::warning::EKS rejected the endpoint update because another update is active." >&2
+              echo "Cluster status and cluster update IDs:" >&2
+              aws eks describe-cluster --name gisfy-demo-eks --region ap-south-1 --query 'cluster.status' --output text >&2 || true
+              aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
+              echo "Node groups and add-ons currently present:" >&2
+              aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
+              aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
+              echo "Retrying EKS endpoint configuration in 20 seconds (remaining deadline: $((deadline - SECONDS)) seconds)." >&2
               sleep 20
             done
           }
