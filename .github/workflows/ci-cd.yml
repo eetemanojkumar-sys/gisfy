@@ -114,6 +114,26 @@ jobs:
               sleep 15
             done
           }
+          request_cluster_config_update() {
+            local config_file="$1" deadline=$((SECONDS + 1800)) output rc
+            while true; do
+              set +e
+              output="$(aws eks update-cluster-config --name gisfy-demo-eks --region ap-south-1 --resources-vpc-config "file://$config_file" --query 'update.id' --output text 2>&1)"
+              rc=$?
+              set -e
+              if [ "$rc" -eq 0 ]; then
+                printf '%s' "$output"
+                return 0
+              fi
+              if [[ "$output" != *"Only one type of update can be allowed"* ]]; then
+                echo "$output" >&2
+                return "$rc"
+              fi
+              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS to accept the endpoint configuration update"; return 1; }
+              echo "EKS still has another update in progress; retrying configuration request in 20 seconds."
+              sleep 20
+            done
+          }
           wait_for_update() {
             local update_id="$1" deadline=$((SECONDS + 1800)) status
             while true; do
@@ -131,7 +151,7 @@ jobs:
           ORIGINAL_CONFIG="$(jq -c '.cluster.resourcesVpcConfig | {subnetIds, securityGroupIds, endpointPublicAccess, endpointPrivateAccess, publicAccessCidrs}' <<< "$CLUSTER_JSON")"
           RUNNER_IP="$(curl -fsS https://checkip.amazonaws.com | tr -d '\n')"
           jq --arg cidr "$RUNNER_IP/32" '.publicAccessCidrs = ((.publicAccessCidrs // []) + [$cidr] | unique)' <<< "$ORIGINAL_CONFIG" > /tmp/eks-vpc-config.json
-          UPDATE_ID="$(aws eks update-cluster-config --name gisfy-demo-eks --region ap-south-1 --resources-vpc-config file:///tmp/eks-vpc-config.json --query 'update.id' --output text)"
+          UPDATE_ID="$(request_cluster_config_update /tmp/eks-vpc-config.json)"
           echo "original_config=$ORIGINAL_CONFIG" >> "$GITHUB_OUTPUT"
           wait_for_update "$UPDATE_ID"
 
@@ -228,6 +248,26 @@ jobs:
               sleep 15
             done
           }
+          request_cluster_config_update() {
+            local config_file="$1" deadline=$((SECONDS + 1800)) output rc
+            while true; do
+              set +e
+              output="$(aws eks update-cluster-config --name gisfy-demo-eks --region ap-south-1 --resources-vpc-config "file://$config_file" --query 'update.id' --output text 2>&1)"
+              rc=$?
+              set -e
+              if [ "$rc" -eq 0 ]; then
+                printf '%s' "$output"
+                return 0
+              fi
+              if [[ "$output" != *"Only one type of update can be allowed"* ]]; then
+                echo "$output" >&2
+                return "$rc"
+              fi
+              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS to accept the endpoint configuration update"; return 1; }
+              echo "EKS still has another update in progress; retrying configuration request in 20 seconds."
+              sleep 20
+            done
+          }
           wait_for_update() {
             local update_id="$1" deadline=$((SECONDS + 1800)) status
             while true; do
@@ -242,6 +282,6 @@ jobs:
           }
           wait_for_existing_updates
           printf '%s' "$ORIGINAL_CONFIG" > /tmp/eks-vpc-config-original.json
-          UPDATE_ID="$(aws eks update-cluster-config --name gisfy-demo-eks --region ap-south-1 --resources-vpc-config file:///tmp/eks-vpc-config-original.json --query 'update.id' --output text)"
+          UPDATE_ID="$(request_cluster_config_update /tmp/eks-vpc-config-original.json)"
           wait_for_update "$UPDATE_ID"
           echo "Restored the original EKS public endpoint allowlist."
