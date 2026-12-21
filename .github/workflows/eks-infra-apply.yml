@@ -80,6 +80,13 @@ jobs:
           echo "Verifying Terraform state entry..."
           terraform state show "$RESOURCE"
 
+          echo "Removing stale taint marker if present..."
+          if terraform state list | grep -Fqx -- "$RESOURCE"; then
+            terraform untaint "$RESOURCE" || {
+              echo "Resource is not tainted; continuing."
+            }
+          fi
+
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
 
