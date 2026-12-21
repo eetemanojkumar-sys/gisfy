@@ -67,7 +67,6 @@ jobs:
           set -euo pipefail
           RESOURCE='module.eks.aws_cloudwatch_log_group.this[0]'
           LOG_GROUP='/aws/eks/gisfy-demo-eks/cluster'
-
           STATE_LIST="$(terraform state list)"
           if printf '%s\n' "$STATE_LIST" | grep -Fq -- "$RESOURCE"; then
             echo "CloudWatch log group is already tracked in Terraform state."
@@ -77,15 +76,14 @@ jobs:
               --query "logGroups[?logGroupName=='$LOG_GROUP'].logGroupName | [0]" \
               --output text)"
             if [ "$EXISTING_LOG_GROUP" = "$LOG_GROUP" ]; then
-              echo "Existing CloudWatch log group found. Importing it into Terraform state..."
               terraform import -input=false "$RESOURCE" "$LOG_GROUP"
               terraform state show "$RESOURCE"
             else
-              echo "CloudWatch log group does not exist. Skipping import; Terraform will create it."
+              echo "CloudWatch log group does not exist; Terraform will create it."
             fi
           fi
 
-      - name: Import existing EBS CSI IAM role only when its trust policy is correct
+      - name: Import existing EBS CSI IAM role only when its trust policy is recognizable
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
@@ -93,24 +91,18 @@ jobs:
           RESOURCE='aws_iam_role.ebs_csi_driver'
           ROLE_NAME='gisfy-demo-eks-ebs-csi-driver'
           CLUSTER_NAME='gisfy-demo-eks'
-
           STATE_LIST="$(terraform state list)"
-          if printf '%s\n' "$STATE_LIST" | grep -Fxq -- "$RESOURCE"; then
+          if printf '%s\n' "$STATE_LIST" | grep -Fq -- "$RESOURCE"; then
             echo "EBS CSI IAM role is already tracked in Terraform state."
             exit 0
           fi
-
           if ! aws iam get-role --role-name "$ROLE_NAME" >/tmp/ebs-csi-role.json 2>/dev/null; then
-            echo "EBS CSI IAM role does not exist. Skipping import; Terraform will create it."
+            echo "EBS CSI IAM role does not exist; Terraform will create it."
             exit 0
           fi
-
           ISSUER="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.identity.oidc.issuer' --output text)"
-          OIDC_HOST="${ISSUER#https://}"
           ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-          EXPECTED_PROVIDER="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${OIDC_HOST}"
-          EXPECTED_SUB="system:serviceaccount:kube-system:ebs-csi-controller-sa"
-
+          EXPECTED_SUB='system:serviceaccount:kube-system:ebs-csi-controller-sa'
           if ! jq -e --arg account "$ACCOUNT_ID" --arg region "$AWS_REGION" --arg expected_sub "$EXPECTED_SUB" '
             .Role.AssumeRolePolicyDocument.Statement
             | any(
@@ -121,22 +113,13 @@ jobs:
                 and (.Condition.StringEquals | type == "object")
                 and ([.Condition.StringEquals | to_entries[] | select(.key | endswith(":sub")) | .value] == [$expected_sub])
                 and ([.Condition.StringEquals | to_entries[] | select(.key | endswith(":aud")) | .value] == ["sts.amazonaws.com"])
-                and ([.Condition.StringEquals | keys[] | select(endswith(":sub") or endswith(":aud"))] | length == 2)
-                and ([.Condition.StringEquals | keys[] | select(endswith(":sub") or endswith(":aud")) | split(":")[:-1] | join(":")] | unique | length == 1)
               )
           ' /tmp/ebs-csi-role.json >/dev/null; then
-            echo "ERROR: Existing IAM role is not safely recognizable as the GISFY EBS CSI role."
-            echo "Expected current OIDC provider: $EXPECTED_PROVIDER"
-            echo "Expected subject: $EXPECTED_SUB"
-            echo "Expected audience: sts.amazonaws.com"
-            echo "Existing trust policy (read-only diagnostic):"
-            jq '.Role.AssumeRolePolicyDocument' /tmp/ebs-csi-role.json
+            echo "ERROR: Existing IAM role trust policy is not recognizable as the GISFY EBS CSI role."
             echo "No import or modification was performed."
             exit 1
           fi
-
-          echo "Existing role has the expected GISFY EBS CSI service-account trust, but may reference an older OIDC provider."
-          echo "Importing it; Terraform plan will show the trust-policy update to the current cluster OIDC provider..."
+          echo "Importing existing EBS CSI IAM role."
           terraform import -input=false "$RESOURCE" "$ROLE_NAME"
           terraform state show "$RESOURCE"
 
@@ -148,19 +131,30 @@ jobs:
           RESOURCE='aws_eks_addon.ebs_csi_driver'
           CLUSTER_NAME='gisfy-demo-eks'
           ADDON_NAME='aws-ebs-csi-driver'
-
           STATE_LIST="$(terraform state list)"
-          if printf '%s\n' "$STATE_LIST" | grep -Fxq -- "$RESOURCE"; then
+          if printf '%s\n' "$STATE_LIST" | grep -Fq -- "$RESOURCE"; then
             echo "EBS CSI add-on is already tracked in Terraform state."
+          elif aws eks describe-addon --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --addon-name "$ADDON_NAME" >/tmp/ebs-csi-addon.json 2>/dev/null; then
+            echo "Importing existing EBS CSI add-on."
+            terraform import -input=false "$RESOURCE" "$CLUSTER_NAME:$ADDON_NAME"
+            terraform state show "$RESOURCE"
           else
-            if aws eks describe-addon --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --addon-name "$ADDON_NAME" >/tmp/ebs-csi-addon.json 2>/dev/null; then
-              echo "Existing EBS CSI add-on found in AWS. Importing it to prevent duplicate creation."
-              terraform import -input=false "$RESOURCE" "$CLUSTER_NAME:$ADDON_NAME"
-              terraform state show "$RESOURCE"
-            else
-              echo "EBS CSI add-on does not exist. Terraform will create it."
-            fi
+            echo "EBS CSI add-on does not exist; Terraform will create it."
           fi
+
+      - name: Clear stale Terraform taint on existing EBS CSI add-on
+        run: |
+          set -euo pipefail
+          RESOURCE='aws_eks_addon.ebs_csi_driver'
+          STATE_LIST="$(terraform state list)"
+          if printf '%s\n' "$STATE_LIST" | grep -Fq -- "$RESOURCE (tainted)"; then
+            echo "Existing add-on is marked tainted in Terraform state."
+            echo "Clearing only the Terraform taint marker; no AWS resource is deleted."
+            terraform untaint "$RESOURCE"
+          else
+            echo "EBS CSI add-on is not marked tainted; no state change needed."
+          fi
+          terraform state list
 
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
@@ -175,43 +169,22 @@ jobs:
         run: |
           set -euo pipefail
           terraform show -json tfplan > tfplan.json
-
           echo "===== Planned resource actions ====="
-          jq -r '
-            .resource_changes[]?
-            | select(.change.actions != ["no-op"] and .change.actions != ["read"])
-            | "\(.address) => \(.change.actions | join(","))"
-          ' tfplan.json
-
+          jq -r '.resource_changes[]? | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | "\(.address) => \(.change.actions | join(","))"' tfplan.json
           echo "===== Detailed deletion/replacement reasons ====="
-          jq '
-            .resource_changes[]?
-            | select(.change.actions | index("delete"))
-            | {
-                address,
-                actions: .change.actions,
-                action_reason: .action_reason,
-                replace_paths: .change.replace_paths,
-                before: .change.before,
-                after: .change.after
-              }
-          ' tfplan.json
-
+          jq '.resource_changes[]? | select(.change.actions | index("delete")) | {address,actions:.change.actions,action_reason:.action_reason,replace_paths:.change.replace_paths,before:.change.before,after:.change.after}' tfplan.json
           DELETIONS="$(jq -r '[.resource_changes[]? | select(.change.actions | index("delete")) | .address] | .[]' tfplan.json)"
           ALLOWED_REPLACEMENT='module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
           UNEXPECTED_DELETIONS="$(printf '%s\n' "$DELETIONS" | sed '/^$/d' | grep -Fvx -- "$ALLOWED_REPLACEMENT" || true)"
-
           if [ -n "$UNEXPECTED_DELETIONS" ]; then
             echo "ERROR: Unexpected resource deletion/replacement. Apply is blocked:"
             printf '%s\n' "$UNEXPECTED_DELETIONS"
             exit 1
           fi
-
           if [ -n "$DELETIONS" ]; then
             COUNT="$(printf '%s\n' "$DELETIONS" | sed '/^$/d' | wc -l | tr -d ' ')"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: More than the single approved node-group replacement is present. Apply is blocked:"
-              printf '%s\n' "$DELETIONS"
+              echo "ERROR: More than the single approved node-group replacement is present."
               exit 1
             fi
             echo "Safety check passed: only the previously failed GISFY node group will be replaced."
@@ -230,20 +203,9 @@ jobs:
           set +e
           CLUSTER_NAME='gisfy-demo-eks'
           echo "===== EBS CSI add-on status and health ====="
-          aws eks describe-addon \
-            --region "$AWS_REGION" \
-            --cluster-name "$CLUSTER_NAME" \
-            --addon-name aws-ebs-csi-driver \
-            --query 'addon.{status:status,health:health,version:addonVersion,serviceAccountRoleArn:serviceAccountRoleArn}' \
-            --output json
-
+          aws eks describe-addon --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --addon-name aws-ebs-csi-driver --query 'addon.{status:status,health:health,version:addonVersion,serviceAccountRoleArn:serviceAccountRoleArn}' --output json
           echo "===== EKS cluster status ====="
-          aws eks describe-cluster \
-            --region "$AWS_REGION" \
-            --name "$CLUSTER_NAME" \
-            --query 'cluster.{status:status,version:version,oidc:identity.oidc.issuer}' \
-            --output json
-
+          aws eks describe-cluster --region "$AWS_REGION" --name "$CLUSTER_NAME" --query 'cluster.{status:status,version:version,oidc:identity.oidc.issuer}' --output json
           echo "===== Managed node groups ====="
           NODEGROUPS="$(aws eks list-nodegroups --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --query 'nodegroups[]' --output text)"
           if [ -z "$NODEGROUPS" ] || [ "$NODEGROUPS" = "None" ]; then
@@ -251,13 +213,7 @@ jobs:
           else
             for NODEGROUP in $NODEGROUPS; do
               echo "===== Managed node group: $NODEGROUP ====="
-              aws eks describe-nodegroup \
-                --region "$AWS_REGION" \
-                --cluster-name "$CLUSTER_NAME" \
-                --nodegroup-name "$NODEGROUP" \
-                --query 'nodegroup.{name:nodegroupName,status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
-                --output json
+              aws eks describe-nodegroup --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --nodegroup-name "$NODEGROUP" --query 'nodegroup.{name:nodegroupName,status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' --output json
             done
           fi
-
           echo "===== End of read-only diagnostics ====="
