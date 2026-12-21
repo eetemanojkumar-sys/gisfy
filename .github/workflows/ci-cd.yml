@@ -1,4 +1,4 @@
-name: Build, Push and Deploy GISFY to EKS
+name: Build and Deploy GISFY to EKS
 
 on:
   push:
@@ -9,23 +9,29 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: gisfy-eks-deployment
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  EKS_CLUSTER_NAME: gisfy-demo-eks
+  K8S_NAMESPACE: gisfy-demo
+
 jobs:
-  build-and-deploy:
+  deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate deployment secrets
+      - name: Validate Docker Hub credentials
         env:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
         run: |
-          test -n "$DOCKER_USERNAME" || { echo "::error::Add repository secret DOCKER_USERNAME"; exit 1; }
-          test -n "$DOCKER_PASSWORD" || { echo "::error::Add repository secret DOCKER_PASSWORD"; exit 1; }
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+          test -n "$DOCKER_USERNAME" || { echo "::error::Missing DOCKER_USERNAME secret"; exit 1; }
+          test -n "$DOCKER_PASSWORD" || { echo "::error::Missing DOCKER_PASSWORD secret"; exit 1; }
 
       - name: Login to Docker Hub
         uses: docker/login-action@v3
@@ -33,296 +39,110 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Build and push backend
+      - name: Build and push backend image
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           push: true
           tags: ${{ secrets.DOCKER_USERNAME }}/gisfy-backend:${{ github.sha }}
 
-      - name: Build and push frontend
+      - name: Build and push frontend image
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
           push: true
           tags: ${{ secrets.DOCKER_USERNAME }}/gisfy-frontend:${{ github.sha }}
 
-      - name: Configure AWS credentials using GitHub OIDC
+      - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
+          aws-region: ${{ env.AWS_REGION }}
 
-      - name: Temporarily authorize this GitHub runner to reach the EKS API
-        id: authorize
+      - name: Allow public access to the EKS API
         shell: bash
         run: |
           set -euo pipefail
-          wait_for_existing_updates() {
-            local deadline=$((SECONDS + 1800)) cluster_ids nodegroups addons nodegroup addon update_id status
-            local -a ids=() groups=() addon_names=()
-            while true; do
-              local in_progress=0
-              cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text)"
-              nodegroups="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text)"
-              addons="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text)"
-              ids=()
-              groups=()
-              addon_names=()
-              read -r -a ids <<< "$cluster_ids"
-              read -r -a groups <<< "$nodegroups"
-              read -r -a addon_names <<< "$addons"
-              for update_id in "${ids[@]}"; do
-                [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
-                status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
-                if [ "$status" = "InProgress" ]; then
-                  echo "Cluster update $update_id is still InProgress."
-                  in_progress=1
-                fi
-              done
-              for nodegroup in "${groups[@]}"; do
-                [ -n "$nodegroup" ] && [ "$nodegroup" != "None" ] || continue
-                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text)"
-                ids=()
-                read -r -a ids <<< "$cluster_ids"
-                for update_id in "${ids[@]}"; do
-                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
-                  status="$(aws eks describe-update --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
-                  if [ "$status" = "InProgress" ]; then
-                    echo "Node group $nodegroup update $update_id is still InProgress."
-                    in_progress=1
-                  fi
-                done
-              done
-              for addon in "${addon_names[@]}"; do
-                [ -n "$addon" ] && [ "$addon" != "None" ] || continue
-                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text)"
-                ids=()
-                read -r -a ids <<< "$cluster_ids"
-                for update_id in "${ids[@]}"; do
-                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
-                  status="$(aws eks describe-update --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
-                  if [ "$status" = "InProgress" ]; then
-                    echo "Add-on $addon update $update_id is still InProgress."
-                    in_progress=1
-                  fi
-                done
-              done
-              [ "$in_progress" -eq 0 ] && return 0
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for cluster, node group, or add-on updates"; return 1; }
-              echo "Waiting 15 seconds for all EKS update types to finish..."
-              sleep 15
-            done
-          }
-          request_cluster_config_update() {
-            local config_file="$1" deadline=$((SECONDS + 1800)) output rc
-            while true; do
-              set +e
-              output="$(aws eks update-cluster-config --name gisfy-demo-eks --region ap-south-1 --resources-vpc-config "file://$config_file" --query 'update.id' --output text 2>&1)"
-              rc=$?
-              set -e
-              if [ "$rc" -eq 0 ]; then
-                printf '%s' "$output"
-                return 0
-              fi
-              if [[ "$output" != *"Only one type of update can be allowed"* ]]; then
-                echo "$output" >&2
-                return "$rc"
-              fi
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS to accept the endpoint configuration update"; return 1; }
-              echo "::warning::EKS rejected the endpoint update because another update is active." >&2
-              echo "Cluster status and cluster update IDs:" >&2
-              aws eks describe-cluster --name gisfy-demo-eks --region ap-south-1 --query 'cluster.status' --output text >&2 || true
-              aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
-              echo "Inspecting node-group update histories:" >&2
-              NODEGROUPS=""
-              if ! NODEGROUPS="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text 2>&1)"; then
-                echo "Could not list node groups: $NODEGROUPS" >&2
-                NODEGROUPS=""
-              fi
-              NODEGROUP_ARRAY=()
-              read -r -a NODEGROUP_ARRAY <<< "$NODEGROUPS"
-              for NODEGROUP in "${NODEGROUP_ARRAY[@]}"; do
-                [ -n "$NODEGROUP" ] && [ "$NODEGROUP" != "None" ] || continue
-                echo "Node group: $NODEGROUP" >&2
-                NG_UPDATES="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$NODEGROUP" --region ap-south-1 --output json 2>&1)" || { echo "$NG_UPDATES" >&2; continue; }
-                echo "$NG_UPDATES" >&2
-                mapfile -t NG_IDS < <(jq -r '.updateIds[]?' <<< "$NG_UPDATES")
-                for NG_ID in "${NG_IDS[@]}"; do
-                  echo "Node-group update details: $NG_ID" >&2
-                  aws eks describe-update --name gisfy-demo-eks --nodegroup-name "$NODEGROUP" --update-id "$NG_ID" --region ap-south-1 --output json >&2 || true
-                done
-              done
-              echo "Inspecting add-on update histories:" >&2
-              ADDONS=""
-              if ! ADDONS="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text 2>&1)"; then
-                echo "Could not list add-ons: $ADDONS" >&2
-                ADDONS=""
-              fi
-              read -r -a ADDON_NAMES <<< "$ADDONS"
-              for ADDON in "${ADDON_NAMES[@]}"; do
-                [ -n "$ADDON" ] && [ "$ADDON" != "None" ] || continue
-                echo "Add-on: $ADDON" >&2
-                ADDON_UPDATES="$(aws eks list-updates --name gisfy-demo-eks --addon-name "$ADDON" --region ap-south-1 --output json 2>&1)" || { echo "$ADDON_UPDATES" >&2; continue; }
-                echo "$ADDON_UPDATES" >&2
-                mapfile -t ADDON_IDS < <(jq -r '.updateIds[]?' <<< "$ADDON_UPDATES")
-                for ADDON_ID in "${ADDON_IDS[@]}"; do
-                  echo "Add-on update details: $ADDON_ID" >&2
-                  aws eks describe-update --name gisfy-demo-eks --addon-name "$ADDON" --update-id "$ADDON_ID" --region ap-south-1 --output json >&2 || true
-                done
-              done
-              echo "Retrying EKS endpoint configuration in 20 seconds (remaining deadline: $((deadline - SECONDS)) seconds)." >&2
-              sleep 20
-            done
-          }
-          wait_for_update() {
-            local update_id="$1" deadline=$((SECONDS + 1800)) status
-            while true; do
-              status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text)"
-              case "$status" in
-                Successful) return 0 ;;
-                Failed|Cancelled) echo "::error::EKS update $update_id ended with status $status"; return 1 ;;
-              esac
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS update $update_id"; return 1; }
-              sleep 15
-            done
-          }
-          wait_for_existing_updates
-          CLUSTER_JSON="$(aws eks describe-cluster --name gisfy-demo-eks --region ap-south-1)"
-          ORIGINAL_CONFIG="$(jq -c '.cluster.resourcesVpcConfig | {subnetIds, securityGroupIds, endpointPublicAccess, endpointPrivateAccess, publicAccessCidrs}' <<< "$CLUSTER_JSON")"
-          RUNNER_IP="$(curl -fsS https://checkip.amazonaws.com | tr -d '\n')"
-          jq --arg cidr "$RUNNER_IP/32" '.publicAccessCidrs = ((.publicAccessCidrs // []) + [$cidr] | unique)' <<< "$ORIGINAL_CONFIG" > /tmp/eks-vpc-config.json
-          UPDATE_ID="$(request_cluster_config_update /tmp/eks-vpc-config.json)"
-          echo "original_config=$ORIGINAL_CONFIG" >> "$GITHUB_OUTPUT"
-          wait_for_update "$UPDATE_ID"
 
-      - name: Deploy GISFY application to EKS
+          CONFIG="$(aws eks describe-cluster \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --query 'cluster.resourcesVpcConfig' \
+            --output json)"
+
+          CURRENT_CIDRS="$(jq -c '.publicAccessCidrs // []' <<< "$CONFIG")"
+          if jq -e 'index("0.0.0.0/0") != null' <<< "$CURRENT_CIDRS" >/dev/null; then
+            echo "EKS public API already allows 0.0.0.0/0; no change needed."
+            exit 0
+          fi
+
+          jq '{subnetIds, securityGroupIds, endpointPublicAccess: true, endpointPrivateAccess, publicAccessCidrs: ["0.0.0.0/0"]}' \
+            <<< "$CONFIG" > /tmp/eks-vpc-config.json
+
+          UPDATE_ID="$(aws eks update-cluster-config \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --resources-vpc-config file:///tmp/eks-vpc-config.json \
+            --query 'update.id' --output text)"
+
+          echo "Waiting for EKS endpoint update: $UPDATE_ID"
+          while true; do
+            STATUS="$(aws eks describe-update \
+              --name "$EKS_CLUSTER_NAME" \
+              --region "$AWS_REGION" \
+              --update-id "$UPDATE_ID" \
+              --query 'update.status' --output text)"
+            echo "EKS update status: $STATUS"
+            case "$STATUS" in
+              Successful) break ;;
+              Failed|Cancelled)
+                aws eks describe-update --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION" --update-id "$UPDATE_ID" --output json
+                exit 1
+                ;;
+              *) sleep 15 ;;
+            esac
+          done
+
+      - name: Deploy application to EKS
         env:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
         shell: bash
         run: |
           set -euo pipefail
-          aws eks update-kubeconfig --region ap-south-1 --name gisfy-demo-eks
+
+          aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
           kubectl get nodes
+
           kubectl apply -f k8s/namespace.yaml
           kubectl apply -f k8s/storage.yaml
           kubectl apply -f k8s/configmap.yaml
-          if ! kubectl get secret db-secret -n gisfy-demo >/dev/null 2>&1; then
+
+          if ! kubectl get secret db-secret -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
             DB_PASSWORD="$(openssl rand -hex 24)"
-            kubectl create secret generic db-secret -n gisfy-demo --from-literal=DB_PASSWORD="$DB_PASSWORD"
+            kubectl create secret generic db-secret \
+              -n "$K8S_NAMESPACE" \
+              --from-literal=DB_PASSWORD="$DB_PASSWORD"
           else
-            echo "Keeping existing demo database credential."
+            echo "Keeping existing database secret."
           fi
-          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" k8s/postgres.yaml > /tmp/gisfy-postgres.yaml
+
+          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
+            k8s/postgres.yaml > /tmp/gisfy-postgres.yaml
+          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
+            k8s/backend.yaml > /tmp/gisfy-backend.yaml
+          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
+            k8s/frontend.yaml > /tmp/gisfy-frontend.yaml
+
           kubectl apply -f /tmp/gisfy-postgres.yaml
-          kubectl rollout status statefulset/postgres -n gisfy-demo --timeout=10m
-          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" k8s/backend.yaml > /tmp/gisfy-backend.yaml
-          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" k8s/frontend.yaml > /tmp/gisfy-frontend.yaml
+          kubectl rollout status statefulset/postgres -n "$K8S_NAMESPACE" --timeout=10m
+
           kubectl apply -f /tmp/gisfy-backend.yaml
           kubectl apply -f /tmp/gisfy-frontend.yaml
-          kubectl rollout status deployment/backend -n gisfy-demo --timeout=8m
-          kubectl rollout status deployment/frontend -n gisfy-demo --timeout=8m
-          kubectl get pods,svc,pvc -n gisfy-demo
-          echo "Frontend service endpoint:"
-          kubectl get svc frontend-service -n gisfy-demo -o wide
 
-      - name: Restore original EKS API endpoint allowlist
-        if: always() && steps.authorize.outputs.original_config != ''
-        env:
-          ORIGINAL_CONFIG: ${{ steps.authorize.outputs.original_config }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          wait_for_existing_updates() {
-            local deadline=$((SECONDS + 1800)) cluster_ids nodegroups addons nodegroup addon update_id status
-            local -a ids=() groups=() addon_names=()
-            while true; do
-              local in_progress=0
-              cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text)"
-              nodegroups="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text)"
-              addons="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text)"
-              ids=()
-              groups=()
-              addon_names=()
-              read -r -a ids <<< "$cluster_ids"
-              read -r -a groups <<< "$nodegroups"
-              read -r -a addon_names <<< "$addons"
-              for update_id in "${ids[@]}"; do
-                [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
-                status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
-                if [ "$status" = "InProgress" ]; then
-                  echo "Cluster update $update_id is still InProgress."
-                  in_progress=1
-                fi
-              done
-              for nodegroup in "${groups[@]}"; do
-                [ -n "$nodegroup" ] && [ "$nodegroup" != "None" ] || continue
-                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text)"
-                ids=()
-                read -r -a ids <<< "$cluster_ids"
-                for update_id in "${ids[@]}"; do
-                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
-                  status="$(aws eks describe-update --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
-                  if [ "$status" = "InProgress" ]; then
-                    echo "Node group $nodegroup update $update_id is still InProgress."
-                    in_progress=1
-                  fi
-                done
-              done
-              for addon in "${addon_names[@]}"; do
-                [ -n "$addon" ] && [ "$addon" != "None" ] || continue
-                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text)"
-                ids=()
-                read -r -a ids <<< "$cluster_ids"
-                for update_id in "${ids[@]}"; do
-                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
-                  status="$(aws eks describe-update --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
-                  if [ "$status" = "InProgress" ]; then
-                    echo "Add-on $addon update $update_id is still InProgress."
-                    in_progress=1
-                  fi
-                done
-              done
-              [ "$in_progress" -eq 0 ] && return 0
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for cluster, node group, or add-on updates"; return 1; }
-              echo "Waiting 15 seconds for all EKS update types to finish..."
-              sleep 15
-            done
-          }
-          request_cluster_config_update() {
-            local config_file="$1" deadline=$((SECONDS + 1800)) output rc
-            while true; do
-              set +e
-              output="$(aws eks update-cluster-config --name gisfy-demo-eks --region ap-south-1 --resources-vpc-config "file://$config_file" --query 'update.id' --output text 2>&1)"
-              rc=$?
-              set -e
-              if [ "$rc" -eq 0 ]; then
-                printf '%s' "$output"
-                return 0
-              fi
-              if [[ "$output" != *"Only one type of update can be allowed"* ]]; then
-                echo "$output" >&2
-                return "$rc"
-              fi
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS to accept the endpoint configuration update"; return 1; }
-              echo "EKS still has another update in progress; retrying configuration request in 20 seconds."
-              sleep 20
-            done
-          }
-          wait_for_update() {
-            local update_id="$1" deadline=$((SECONDS + 1800)) status
-            while true; do
-              status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text)"
-              case "$status" in
-                Successful) return 0 ;;
-                Failed|Cancelled) echo "::error::EKS restore update $update_id ended with status $status"; return 1 ;;
-              esac
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for EKS restore update"; return 1; }
-              sleep 15
-            done
-          }
-          wait_for_existing_updates
-          printf '%s' "$ORIGINAL_CONFIG" > /tmp/eks-vpc-config-original.json
-          UPDATE_ID="$(request_cluster_config_update /tmp/eks-vpc-config-original.json)"
-          wait_for_update "$UPDATE_ID"
-          echo "Restored the original EKS public endpoint allowlist."
+          kubectl rollout status deployment/backend -n "$K8S_NAMESPACE" --timeout=8m
+          kubectl rollout status deployment/frontend -n "$K8S_NAMESPACE" --timeout=8m
+
+          echo "=== GISFY workloads ==="
+          kubectl get pods,services,pvc -n "$K8S_NAMESPACE"
+          echo "=== Frontend LoadBalancer ==="
+          kubectl get service frontend-service -n "$K8S_NAMESPACE" -o wide
