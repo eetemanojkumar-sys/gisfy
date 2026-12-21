@@ -1,0 +1,75 @@
+name: GISFY EKS Infrastructure Apply
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_apply:
+        description: "Type YES to approve creating the GISFY EKS infrastructure"
+        required: true
+        type: choice
+        options:
+          - "NO"
+          - "YES"
+        default: "NO"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gisfy-eks-terraform
+  cancel-in-progress: false
+
+jobs:
+  terraform-apply:
+    if: ${{ inputs.confirm_apply == 'YES' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform-eks
+    steps:
+      - name: Checkout EKS feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/gisfy-asset-management-eks
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Verify EKS Kubernetes version in target region
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          AVAILABLE_VERSIONS=$(aws eks describe-cluster-versions \
+            --region "$AWS_REGION" \
+            --query "clusterVersions[?clusterVersion=='1.37'].clusterVersion" \
+            --output text)
+          if [ "$AVAILABLE_VERSIONS" != "1.37" ]; then
+            echo "Kubernetes 1.37 is not available in $AWS_REGION. Returned: $AVAILABLE_VERSIONS"
+            exit 1
+          fi
+          echo "Kubernetes 1.37 is available in $AWS_REGION."
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Create reviewed execution plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Apply reviewed execution plan
+        run: terraform apply -input=false -auto-approve tfplan
