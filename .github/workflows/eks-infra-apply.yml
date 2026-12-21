@@ -171,27 +171,50 @@ jobs:
       - name: Create reviewed execution plan
         run: terraform plan -input=false -out=tfplan
 
-      - name: Block plans that destroy or replace resources
+      - name: Inspect plan and block unexpected deletions or replacements
         run: |
           set -euo pipefail
           terraform show -json tfplan > tfplan.json
+
+          echo "===== Planned resource actions ====="
+          jq -r '
+            .resource_changes[]?
+            | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+            | "\(.address) => \(.change.actions | join(","))"
+          ' tfplan.json
+
+          echo "===== Detailed deletion/replacement reasons ====="
+          jq '
+            .resource_changes[]?
+            | select(.change.actions | index("delete"))
+            | {
+                address,
+                actions: .change.actions,
+                action_reason: .action_reason,
+                replace_paths: .change.replace_paths,
+                before: .change.before,
+                after: .change.after
+              }
+          ' tfplan.json
+
           DELETIONS="$(jq -r '[.resource_changes[]? | select(.change.actions | index("delete")) | .address] | .[]' tfplan.json)"
           ALLOWED_REPLACEMENT='module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
           UNEXPECTED_DELETIONS="$(printf '%s\n' "$DELETIONS" | sed '/^$/d' | grep -Fvx -- "$ALLOWED_REPLACEMENT" || true)"
+
           if [ -n "$UNEXPECTED_DELETIONS" ]; then
-            echo "ERROR: The plan contains unexpected resource deletions/replacements. Apply is blocked:"
+            echo "ERROR: Unexpected resource deletion/replacement. Apply is blocked:"
             printf '%s\n' "$UNEXPECTED_DELETIONS"
             exit 1
           fi
+
           if [ -n "$DELETIONS" ]; then
             COUNT="$(printf '%s\n' "$DELETIONS" | sed '/^$/d' | wc -l | tr -d ' ')"
             if [ "$COUNT" -ne 1 ]; then
-              echo "ERROR: More than the single expected failed node-group replacement is present. Apply is blocked:"
+              echo "ERROR: More than the single approved node-group replacement is present. Apply is blocked:"
               printf '%s\n' "$DELETIONS"
               exit 1
             fi
             echo "Safety check passed: only the previously failed GISFY node group will be replaced."
-            printf '%s\n' "$DELETIONS"
           else
             echo "Safety check passed: no resources will be destroyed or replaced."
           fi
@@ -206,8 +229,6 @@ jobs:
         run: |
           set +e
           CLUSTER_NAME='gisfy-demo-eks'
-          NODEGROUP_NAME='gisfy-workers'
-
           echo "===== EBS CSI add-on status and health ====="
           aws eks describe-addon \
             --region "$AWS_REGION" \
@@ -223,12 +244,20 @@ jobs:
             --query 'cluster.{status:status,version:version,oidc:identity.oidc.issuer}' \
             --output json
 
-          echo "===== Managed node group status ====="
-          aws eks describe-nodegroup \
-            --region "$AWS_REGION" \
-            --cluster-name "$CLUSTER_NAME" \
-            --nodegroup-name "$NODEGROUP_NAME" \
-            --query 'nodegroup.{status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
-            --output json
+          echo "===== Managed node groups ====="
+          NODEGROUPS="$(aws eks list-nodegroups --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --query 'nodegroups[]' --output text)"
+          if [ -z "$NODEGROUPS" ] || [ "$NODEGROUPS" = "None" ]; then
+            echo "No managed node groups are registered."
+          else
+            for NODEGROUP in $NODEGROUPS; do
+              echo "===== Managed node group: $NODEGROUP ====="
+              aws eks describe-nodegroup \
+                --region "$AWS_REGION" \
+                --cluster-name "$CLUSTER_NAME" \
+                --nodegroup-name "$NODEGROUP" \
+                --query 'nodegroup.{name:nodegroupName,status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
+                --output json
+            done
+          fi
 
           echo "===== End of read-only diagnostics ====="
