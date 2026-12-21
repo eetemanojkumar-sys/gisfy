@@ -1,0 +1,98 @@
+name: GISFY EKS Destroy Plan (Review Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_scope:
+        description: "Type PLAN_EKS_DESTROY to generate a destroy plan only"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gisfy-eks-terraform
+  cancel-in-progress: false
+
+jobs:
+  destroy-plan:
+    if: ${{ inputs.confirm_scope == 'PLAN_EKS_DESTROY' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform-eks
+    steps:
+      - name: Checkout EKS configuration
+        uses: actions/checkout@v4
+        with:
+          ref: feature/gisfy-asset-management-eks
+
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Initialize remote backend
+        run: terraform init -input=false
+
+      - name: Generate destroy plan (no resources are deleted)
+        run: terraform plan -destroy -input=false -lock-timeout=5m -out=destroy.tfplan
+
+      - name: Verify protected infrastructure is not in the destroy plan
+        run: |
+          set -euo pipefail
+          terraform show -json destroy.tfplan > destroy-plan.json
+
+          # These resources must remain outside this EKS teardown.
+          if jq -e '
+            [
+              .resource_changes[]?
+              | select(
+                  (.change.actions | index("delete")) != null
+                  and (
+                    (.type == "aws_instance")
+                    or (.type == "aws_db_instance")
+                    or (.type == "aws_s3_bucket")
+                    or ((.address // "") | contains("GISFY-GitHubActions-EKS-Deploy"))
+                    or ((.change.before.arn // "") | contains("token.actions.githubusercontent.com"))
+                  )
+                )
+            ] | length > 0
+          ' destroy-plan.json >/dev/null; then
+            echo "::error::Destroy plan includes protected EC2, RDS, S3, or GitHub OIDC infrastructure. Review required; refusing to publish as safe."
+            exit 1
+          fi
+
+          {
+            echo "## GISFY EKS destroy plan — review only"
+            echo ""
+            echo "This workflow generated a plan only. It did not apply or delete resources."
+            echo ""
+            echo "| Action | Terraform address |"
+            echo "|---|---|"
+            jq -r '
+              .resource_changes[]?
+              | select((.change.actions | index("delete")) != null)
+              | "| \(.change.actions | join(",")) | \(.address) |"
+            ' destroy-plan.json
+            echo ""
+            echo "Protected-resource check passed for EC2 instances, RDS instances, S3 buckets, and the GitHub Actions OIDC role/provider."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload destroy plan for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: gisfy-eks-destroy-plan
+          path: |
+            terraform-eks/destroy.tfplan
+            terraform-eks/destroy-plan.json
+          if-no-files-found: error
+          retention-days: 7
