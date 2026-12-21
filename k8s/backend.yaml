@@ -20,7 +20,8 @@ spec:
     spec:
       containers:
         - name: backend
-          image: YOUR_DOCKERHUB_USER/gisfy-backend:v1
+          image: YOUR_DOCKERHUB_USER/gisfy-backend:REPLACE_WITH_COMMIT_SHA
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5000
           envFrom:
@@ -28,25 +29,25 @@ spec:
                 name: db-config
             - secretRef:
                 name: db-secret
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
           readinessProbe:
             httpGet:
               path: /ready
               port: 5000
-            initialDelaySeconds: 5
+            initialDelaySeconds: 8
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /health
               port: 5000
-            initialDelaySeconds: 10
+            initialDelaySeconds: 15
             periodSeconds: 20
-          volumeMounts:
-            - name: uploads
-              mountPath: /app/uploads
-      volumes:
-        - name: uploads
-          persistentVolumeClaim:
-            claimName: gisfy-upload-pvc
 ---
 apiVersion: v1
 kind: Service
