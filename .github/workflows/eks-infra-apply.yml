@@ -85,6 +85,49 @@ jobs:
             fi
           fi
 
+      - name: Import existing EBS CSI IAM role only when its trust policy is correct
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          RESOURCE='aws_iam_role.ebs_csi_driver'
+          ROLE_NAME='gisfy-demo-eks-ebs-csi-driver'
+          CLUSTER_NAME='gisfy-demo-eks'
+
+          STATE_LIST="$(terraform state list)"
+          if printf '%s\n' "$STATE_LIST" | grep -Fxq -- "$RESOURCE"; then
+            echo "EBS CSI IAM role is already tracked in Terraform state."
+            exit 0
+          fi
+
+          if ! aws iam get-role --role-name "$ROLE_NAME" >/tmp/ebs-csi-role.json 2>/dev/null; then
+            echo "EBS CSI IAM role does not exist. Skipping import; Terraform will create it."
+            exit 0
+          fi
+
+          ISSUER="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.identity.oidc.issuer' --output text)"
+          OIDC_HOST="${ISSUER#https://}"
+          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+          EXPECTED_PROVIDER="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${OIDC_HOST}"
+          EXPECTED_SUB="system:serviceaccount:kube-system:ebs-csi-controller-sa"
+
+          if ! jq -e --arg provider "$EXPECTED_PROVIDER" --arg sub_key "${OIDC_HOST}:sub" --arg aud_key "${OIDC_HOST}:aud" --arg expected_sub "$EXPECTED_SUB" '
+            .Role.AssumeRolePolicyDocument.Statement
+            | any(
+                .Principal.Federated == $provider
+                and .Condition.StringEquals[$sub_key] == $expected_sub
+                and .Condition.StringEquals[$aud_key] == "sts.amazonaws.com"
+              )
+          ' /tmp/ebs-csi-role.json >/dev/null; then
+            echo "ERROR: Existing IAM role trust policy does not match this EKS cluster and EBS CSI service account."
+            echo "No import or modification was performed. Review the role trust policy before proceeding."
+            exit 1
+          fi
+
+          echo "Existing EBS CSI IAM role trust policy is correct. Importing into Terraform state..."
+          terraform import -input=false "$RESOURCE" "$ROLE_NAME"
+          terraform state show "$RESOURCE"
+
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
 
