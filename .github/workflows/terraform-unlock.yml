@@ -1,0 +1,62 @@
+name: GISFY Terraform Stale Lock Recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      lock_id:
+        description: "Exact stale Terraform lock ID to release"
+        required: true
+        type: string
+      confirm:
+        description: "Type RELEASE_STALE_LOCK"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gisfy-eks-terraform
+  cancel-in-progress: false
+
+jobs:
+  unlock:
+    if: ${{ inputs.confirm == 'RELEASE_STALE_LOCK' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform-eks
+    steps:
+      - name: Checkout EKS configuration
+        uses: actions/checkout@v4
+        with:
+          ref: feature/gisfy-asset-management-eks
+
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Initialize remote backend
+        run: terraform init -input=false
+
+      - name: Release the specified stale lock
+        env:
+          LOCK_ID: ${{ inputs.lock_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LOCK_ID" ]; then
+            echo "A lock ID is required."
+            exit 1
+          fi
+          terraform force-unlock -force "$LOCK_ID"
+
+      - name: Confirm state can be read
+        run: terraform state list
