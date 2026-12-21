@@ -20,11 +20,9 @@ jobs:
         env:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
           test -n "$DOCKER_USERNAME" || { echo "::error::Add repository secret DOCKER_USERNAME"; exit 1; }
           test -n "$DOCKER_PASSWORD" || { echo "::error::Add repository secret DOCKER_PASSWORD"; exit 1; }
-          test -n "$DB_PASSWORD" || { echo "::error::Add repository secret DB_PASSWORD"; exit 1; }
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
@@ -71,7 +69,6 @@ jobs:
       - name: Deploy GISFY application to EKS
         env:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
-          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -80,9 +77,12 @@ jobs:
           kubectl apply -f k8s/namespace.yaml
           kubectl apply -f k8s/storage.yaml
           kubectl apply -f k8s/configmap.yaml
-          kubectl create secret generic db-secret -n gisfy-demo \
-            --from-literal=DB_PASSWORD="$DB_PASSWORD" \
-            --dry-run=client -o yaml | kubectl apply -f -
+          if ! kubectl get secret db-secret -n gisfy-demo >/dev/null 2>&1; then
+            DB_PASSWORD="$(openssl rand -hex 24)"
+            kubectl create secret generic db-secret -n gisfy-demo --from-literal=DB_PASSWORD="$DB_PASSWORD"
+          else
+            echo "Keeping existing demo database credential."
+          fi
           sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" k8s/postgres.yaml > /tmp/gisfy-postgres.yaml
           kubectl apply -f /tmp/gisfy-postgres.yaml
           kubectl rollout status statefulset/postgres -n gisfy-demo --timeout=10m
