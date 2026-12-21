@@ -140,6 +140,28 @@ jobs:
           terraform import -input=false "$RESOURCE" "$ROLE_NAME"
           terraform state show "$RESOURCE"
 
+      - name: Import existing EBS CSI add-on when it is not tracked in Terraform state
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          RESOURCE='aws_eks_addon.ebs_csi_driver'
+          CLUSTER_NAME='gisfy-demo-eks'
+          ADDON_NAME='aws-ebs-csi-driver'
+
+          STATE_LIST="$(terraform state list)"
+          if printf '%s\n' "$STATE_LIST" | grep -Fxq -- "$RESOURCE"; then
+            echo "EBS CSI add-on is already tracked in Terraform state."
+          else
+            if aws eks describe-addon --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --addon-name "$ADDON_NAME" >/tmp/ebs-csi-addon.json 2>/dev/null; then
+              echo "Existing EBS CSI add-on found in AWS. Importing it to prevent duplicate creation."
+              terraform import -input=false "$RESOURCE" "$CLUSTER_NAME:$ADDON_NAME"
+              terraform state show "$RESOURCE"
+            else
+              echo "EBS CSI add-on does not exist. Terraform will create it."
+            fi
+          fi
+
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
 
