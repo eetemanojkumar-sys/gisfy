@@ -120,7 +120,12 @@ jobs:
               )
           ' /tmp/ebs-csi-role.json >/dev/null; then
             echo "ERROR: Existing IAM role trust policy does not match this EKS cluster and EBS CSI service account."
-            echo "No import or modification was performed. Review the role trust policy before proceeding."
+            echo "Expected OIDC provider: $EXPECTED_PROVIDER"
+            echo "Expected subject: $EXPECTED_SUB"
+            echo "Expected audience: sts.amazonaws.com"
+            echo "Existing trust policy (read-only diagnostic):"
+            jq '.Role.AssumeRolePolicyDocument' /tmp/ebs-csi-role.json
+            echo "No import or modification was performed."
             exit 1
           fi
 
