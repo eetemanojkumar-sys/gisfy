@@ -65,19 +65,19 @@ jobs:
               local -a update_ids=()
               while read -r update_id; do
                 [ -n "$update_id" ] && update_ids+=("$update_id")
-              done < <(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text | tr '\\t' '\\n')
+              done < <(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
               while read -r nodegroup; do
                 [ -n "$nodegroup" ] || continue
                 while read -r update_id; do
                   [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text | tr '\\t' '\\n')
-              done < <(aws eks list-nodegroups --name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text | tr '\\t' '\\n')
+                done < <(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
+              done < <(aws eks list-nodegroups --name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text | tr '\t' '\n')
               while read -r addon; do
                 [ -n "$addon" ] || continue
                 while read -r update_id; do
                   [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text | tr '\\t' '\\n')
-              done < <(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text | tr '\\t' '\\n')
+                done < <(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
+              done < <(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text | tr '\t' '\n')
               for update_id in "${update_ids[@]}"; do
                 status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text)"
                 if [ "$status" = "InProgress" ]; then
@@ -156,19 +156,19 @@ jobs:
               local -a update_ids=()
               while read -r update_id; do
                 [ -n "$update_id" ] && update_ids+=("$update_id")
-              done < <(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text | tr '\\t' '\\n')
+              done < <(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
               while read -r nodegroup; do
                 [ -n "$nodegroup" ] || continue
                 while read -r update_id; do
                   [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text | tr '\\t' '\\n')
-              done < <(aws eks list-nodegroups --name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text | tr '\\t' '\\n')
+                done < <(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
+              done < <(aws eks list-nodegroups --name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text | tr '\t' '\n')
               while read -r addon; do
                 [ -n "$addon" ] || continue
                 while read -r update_id; do
                   [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text | tr '\\t' '\\n')
-              done < <(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text | tr '\\t' '\\n')
+                done < <(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
+              done < <(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text | tr '\t' '\n')
               for update_id in "${update_ids[@]}"; do
                 status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text)"
                 if [ "$status" = "InProgress" ]; then
