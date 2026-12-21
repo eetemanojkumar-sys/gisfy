@@ -134,9 +134,34 @@ jobs:
               echo "Cluster status and cluster update IDs:" >&2
               aws eks describe-cluster --name gisfy-demo-eks --region ap-south-1 --query 'cluster.status' --output text >&2 || true
               aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
-              echo "Node groups and add-ons currently present:" >&2
-              aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
-              aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
+              echo "Inspecting node-group update histories:" >&2
+              NODEGROUPS="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text 2>&1)" || { echo "$NODEGROUPS" >&2; NODEGROUPS=""; }
+              read -r -a GROUPS <<< "$NODEGROUPS"
+              for NODEGROUP in "${GROUPS[@]}"; do
+                [ -n "$NODEGROUP" ] && [ "$NODEGROUP" != "None" ] || continue
+                echo "Node group: $NODEGROUP" >&2
+                NG_UPDATES="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$NODEGROUP" --region ap-south-1 --output json 2>&1)" || { echo "$NG_UPDATES" >&2; continue; }
+                echo "$NG_UPDATES" >&2
+                mapfile -t NG_IDS < <(jq -r '.updateIds[]?' <<< "$NG_UPDATES")
+                for NG_ID in "${NG_IDS[@]}"; do
+                  echo "Node-group update details: $NG_ID" >&2
+                  aws eks describe-update --name gisfy-demo-eks --nodegroup-name "$NODEGROUP" --update-id "$NG_ID" --region ap-south-1 --output json >&2 || true
+                done
+              done
+              echo "Inspecting add-on update histories:" >&2
+              ADDONS="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text 2>&1)" || { echo "$ADDONS" >&2; ADDONS=""; }
+              read -r -a ADDON_NAMES <<< "$ADDONS"
+              for ADDON in "${ADDON_NAMES[@]}"; do
+                [ -n "$ADDON" ] && [ "$ADDON" != "None" ] || continue
+                echo "Add-on: $ADDON" >&2
+                ADDON_UPDATES="$(aws eks list-updates --name gisfy-demo-eks --addon-name "$ADDON" --region ap-south-1 --output json 2>&1)" || { echo "$ADDON_UPDATES" >&2; continue; }
+                echo "$ADDON_UPDATES" >&2
+                mapfile -t ADDON_IDS < <(jq -r '.updateIds[]?' <<< "$ADDON_UPDATES")
+                for ADDON_ID in "${ADDON_IDS[@]}"; do
+                  echo "Add-on update details: $ADDON_ID" >&2
+                  aws eks describe-update --name gisfy-demo-eks --addon-name "$ADDON" --update-id "$ADDON_ID" --region ap-south-1 --output json >&2 || true
+                done
+              done
               echo "Retrying EKS endpoint configuration in 20 seconds (remaining deadline: $((deadline - SECONDS)) seconds)." >&2
               sleep 20
             done
