@@ -76,7 +76,7 @@ jobs:
             exit 0
           fi
 
-          jq '{subnetIds, securityGroupIds, endpointPublicAccess: true, endpointPrivateAccess, publicAccessCidrs: ["0.0.0.0/0"]}' \
+          jq '{endpointPublicAccess: true, endpointPrivateAccess: true, publicAccessCidrs: ["0.0.0.0/0"]}' \
             <<< "$CONFIG" > /tmp/eks-vpc-config.json
 
           UPDATE_ID="$(aws eks update-cluster-config \
