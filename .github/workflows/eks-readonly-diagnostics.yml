@@ -32,13 +32,21 @@ jobs:
             --query 'cluster.{status:status,version:version,oidc:identity.oidc.issuer}' \
             --output json
 
-          echo "===== Managed node group health ====="
-          aws eks describe-nodegroup \
-            --region "$AWS_REGION" \
-            --cluster-name "$CLUSTER_NAME" \
-            --nodegroup-name "$NODEGROUP_NAME" \
-            --query 'nodegroup.{status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
-            --output json
+          echo "===== Actual managed node group names ====="
+          NODEGROUPS="$(aws eks list-nodegroups --region "$AWS_REGION" --cluster-name "$CLUSTER_NAME" --query 'nodegroups[]' --output text)"
+          if [ -z "$NODEGROUPS" ] || [ "$NODEGROUPS" = "None" ]; then
+            echo "No EKS managed node groups are registered for this cluster."
+          else
+            for NODEGROUP in $NODEGROUPS; do
+              echo "===== Managed node group: $NODEGROUP ====="
+              aws eks describe-nodegroup \
+                --region "$AWS_REGION" \
+                --cluster-name "$CLUSTER_NAME" \
+                --nodegroup-name "$NODEGROUP" \
+                --query 'nodegroup.{name:nodegroupName,status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
+                --output json
+            done
+          fi
 
           echo "===== EBS CSI add-on health ====="
           aws eks describe-addon \
