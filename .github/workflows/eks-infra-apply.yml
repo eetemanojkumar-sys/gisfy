@@ -176,3 +176,37 @@ jobs:
 
       - name: Apply reviewed execution plan
         run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Diagnose EKS and EBS CSI health after apply failure
+        if: failure()
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set +e
+          CLUSTER_NAME='gisfy-demo-eks'
+          NODEGROUP_NAME='gisfy-workers'
+
+          echo "===== EBS CSI add-on status and health ====="
+          aws eks describe-addon \
+            --region "$AWS_REGION" \
+            --cluster-name "$CLUSTER_NAME" \
+            --addon-name aws-ebs-csi-driver \
+            --query 'addon.{status:status,health:health,version:addonVersion,serviceAccountRoleArn:serviceAccountRoleArn}' \
+            --output json
+
+          echo "===== EKS cluster status ====="
+          aws eks describe-cluster \
+            --region "$AWS_REGION" \
+            --name "$CLUSTER_NAME" \
+            --query 'cluster.{status:status,version:version,oidc:identity.oidc.issuer}' \
+            --output json
+
+          echo "===== Managed node group status ====="
+          aws eks describe-nodegroup \
+            --region "$AWS_REGION" \
+            --cluster-name "$CLUSTER_NAME" \
+            --nodegroup-name "$NODEGROUP_NAME" \
+            --query 'nodegroup.{status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
+            --output json
+
+          echo "===== End of read-only diagnostics ====="
