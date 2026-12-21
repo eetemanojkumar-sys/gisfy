@@ -146,15 +146,26 @@ jobs:
         run: |
           set -euo pipefail
           RESOURCE='aws_eks_addon.ebs_csi_driver'
-          STATE_LIST="$(terraform state list)"
-          if printf '%s\n' "$STATE_LIST" | grep -Fq -- "$RESOURCE (tainted)"; then
+          if terraform state pull | jq -e '
+            .resources[]?
+            | select(.mode == "managed" and .type == "aws_eks_addon" and .name == "ebs_csi_driver")
+            | .instances[]?
+            | select(.status? == "tainted")
+          ' >/dev/null; then
             echo "Existing add-on is marked tainted in Terraform state."
             echo "Clearing only the Terraform taint marker; no AWS resource is deleted."
             terraform untaint "$RESOURCE"
           else
-            echo "EBS CSI add-on is not marked tainted; no state change needed."
+            echo "EBS CSI add-on is not marked tainted in Terraform state."
+            echo "State details:"
+            terraform state show "$RESOURCE"
           fi
-          terraform state list
+          terraform state pull | jq -r '
+            .resources[]?
+            | select(.mode == "managed" and .type == "aws_eks_addon" and .name == "ebs_csi_driver")
+            | .instances[]?
+            | {status: (.status // "ready"), attributes: {id: .attributes.id, addon_name: .attributes.addon_name}}
+          '
 
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
