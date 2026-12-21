@@ -1,0 +1,57 @@
+name: GISFY EKS Read-Only Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Inspect EKS cluster, node group, and EBS CSI add-on
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set +e
+          CLUSTER_NAME='gisfy-demo-eks'
+          NODEGROUP_NAME='gisfy-workers'
+
+          echo "===== Cluster status ====="
+          aws eks describe-cluster \
+            --region "$AWS_REGION" \
+            --name "$CLUSTER_NAME" \
+            --query 'cluster.{status:status,version:version,oidc:identity.oidc.issuer}' \
+            --output json
+
+          echo "===== Managed node group health ====="
+          aws eks describe-nodegroup \
+            --region "$AWS_REGION" \
+            --cluster-name "$CLUSTER_NAME" \
+            --nodegroup-name "$NODEGROUP_NAME" \
+            --query 'nodegroup.{status:status,health:health,scaling:scalingConfig,instanceTypes:instanceTypes,resources:resources}' \
+            --output json
+
+          echo "===== EBS CSI add-on health ====="
+          aws eks describe-addon \
+            --region "$AWS_REGION" \
+            --cluster-name "$CLUSTER_NAME" \
+            --addon-name aws-ebs-csi-driver \
+            --query 'addon.{status:status,health:health,version:addonVersion,serviceAccountRoleArn:serviceAccountRoleArn,modifiedAt:modifiedAt}' \
+            --output json
+
+          echo "===== Related EKS add-ons ====="
+          aws eks list-addons \
+            --region "$AWS_REGION" \
+            --cluster-name "$CLUSTER_NAME" \
+            --output json
+
+          echo "===== Diagnostics complete (read-only; no Terraform or AWS changes) ====="
