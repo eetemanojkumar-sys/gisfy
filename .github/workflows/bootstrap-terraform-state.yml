@@ -1,0 +1,69 @@
+name: Bootstrap GISFY Terraform State
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  bootstrap-state:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Create private Terraform state bucket
+        env:
+          STATE_BUCKET: gisfy-terraform-state-889495935417-ap-south-1
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+
+          if aws s3api head-bucket --bucket "$STATE_BUCKET" 2>/dev/null; then
+            echo "Bucket already exists and is accessible. Continuing with security configuration."
+          else
+            aws s3api create-bucket               --bucket "$STATE_BUCKET"               --region "$AWS_REGION"               --create-bucket-configuration LocationConstraint="$AWS_REGION"
+          fi
+
+          aws s3api put-public-access-block             --bucket "$STATE_BUCKET"             --public-access-block-configuration             "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+
+          aws s3api put-bucket-ownership-controls             --bucket "$STATE_BUCKET"             --ownership-controls 'Rules=[{ObjectOwnership=BucketOwnerEnforced}]'
+
+          aws s3api put-bucket-encryption             --bucket "$STATE_BUCKET"             --server-side-encryption-configuration             '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"},"BucketKeyEnabled":false}]}'
+
+          aws s3api put-bucket-versioning             --bucket "$STATE_BUCKET"             --versioning-configuration Status=Enabled
+
+          cat > /tmp/state-bucket-policy.json <<EOF
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "DenyInsecureTransport",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:*",
+                "Resource": [
+                  "arn:aws:s3:::$STATE_BUCKET",
+                  "arn:aws:s3:::$STATE_BUCKET/*"
+                ],
+                "Condition": {
+                  "Bool": {
+                    "aws:SecureTransport": "false"
+                  }
+                }
+              }
+            ]
+          }
+          EOF
+
+          aws s3api put-bucket-policy             --bucket "$STATE_BUCKET"             --policy file:///tmp/state-bucket-policy.json
+
+          echo "Terraform state bucket security configuration completed."
+          aws s3api get-bucket-versioning --bucket "$STATE_BUCKET"
+          aws s3api get-bucket-encryption --bucket "$STATE_BUCKET"
+          aws s3api get-public-access-block --bucket "$STATE_BUCKET"
