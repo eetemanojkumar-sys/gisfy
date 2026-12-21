@@ -1,0 +1,81 @@
+name: Grant GISFY GitHub Actions EKS access
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  EKS_CLUSTER_NAME: gisfy-demo-eks
+  DEPLOY_ROLE_ARN: arn:aws:iam::889495935417:role/GISFY-GitHubActions-EKS-Deploy
+  EKS_POLICY_ARN: arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy
+
+jobs:
+  grant-access:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Create access entry and associate cluster admin policy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== Verify caller identity ====="
+          aws sts get-caller-identity
+
+          echo "===== Ensure access entry exists ====="
+          ENTRIES="$(aws eks list-access-entries \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --output json)"
+
+          if jq -e --arg arn "$DEPLOY_ROLE_ARN" '.accessEntries | index($arn) != null' <<< "$ENTRIES" >/dev/null; then
+            echo "Access entry already exists."
+          else
+            aws eks create-access-entry \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --principal-arn "$DEPLOY_ROLE_ARN" \
+              --type STANDARD \
+              --region "$AWS_REGION"
+          fi
+
+          echo "===== Ensure cluster administrator policy is associated ====="
+          POLICIES="$(aws eks list-associated-access-policies \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --principal-arn "$DEPLOY_ROLE_ARN" \
+            --region "$AWS_REGION" \
+            --output json)"
+
+          if jq -e --arg arn "$EKS_POLICY_ARN" \
+            '.associatedAccessPolicies[]? | select(.policyArn == $arn and .accessScope.type == "cluster")' \
+            <<< "$POLICIES" >/dev/null; then
+            echo "Cluster administrator policy already associated."
+          else
+            aws eks associate-access-policy \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --principal-arn "$DEPLOY_ROLE_ARN" \
+              --policy-arn "$EKS_POLICY_ARN" \
+              --access-scope type=cluster \
+              --region "$AWS_REGION"
+          fi
+
+          echo "===== Verify final access configuration ====="
+          aws eks describe-access-entry \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --principal-arn "$DEPLOY_ROLE_ARN" \
+            --region "$AWS_REGION" \
+            --output json
+
+          aws eks list-associated-access-policies \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --principal-arn "$DEPLOY_ROLE_ARN" \
+            --region "$AWS_REGION" \
+            --output json
