@@ -1,0 +1,83 @@
+name: GISFY EKS Destroy (Confirmed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type exactly DESTROY GISFY EKS"
+        required: true
+        type: string
+      expected_destroy_count:
+        description: "Expected resource count from reviewed plan"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gisfy-eks-terraform
+  cancel-in-progress: false
+
+jobs:
+  destroy:
+    if: ${{ inputs.confirmation == 'DESTROY GISFY EKS' && inputs.expected_destroy_count == '53' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform-eks
+    steps:
+      - name: Checkout reviewed EKS configuration
+        uses: actions/checkout@v4
+        with:
+          ref: feature/gisfy-asset-management-eks
+
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Initialize remote backend
+        run: terraform init -input=false
+
+      - name: Create a fresh destroy plan
+        run: terraform plan -destroy -input=false -lock-timeout=5m -out=destroy.tfplan
+
+      - name: Enforce exact reviewed scope
+        run: |
+          set -euo pipefail
+          terraform show -json destroy.tfplan > destroy-plan.json
+
+          jq -e '
+            [
+              .resource_changes[]?
+              | select((.change.actions | index("delete")) != null)
+            ] as $deletes
+            | ($deletes | length) == 53
+              and all($deletes[];
+                (.address | startswith("module.eks.") or startswith("module.vpc."))
+              )
+          ' destroy-plan.json >/dev/null || {
+            echo "::error::Fresh plan does not match the reviewed scope of exactly 53 EKS/VPC module resources. Nothing was destroyed."
+            jq -r '
+              .resource_changes[]?
+              | select((.change.actions | index("delete")) != null)
+              | "\(.change.actions | join(",")) \(.address)"
+            ' destroy-plan.json
+            exit 1
+          }
+
+          echo "Fresh plan validated: exactly 53 deletions, all under module.eks or module.vpc. Protected standalone infrastructure is outside scope."
+
+      - name: Apply the validated destroy plan
+        run: terraform apply -input=false -auto-approve destroy.tfplan
+
+      - name: Confirm Terraform state after destruction
+        run: terraform state list
