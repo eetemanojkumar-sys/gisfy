@@ -135,7 +135,11 @@ jobs:
               aws eks describe-cluster --name gisfy-demo-eks --region ap-south-1 --query 'cluster.status' --output text >&2 || true
               aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --output json >&2 || true
               echo "Inspecting node-group update histories:" >&2
-              NODEGROUPS="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text 2>&1)" || { echo "$NODEGROUPS" >&2; NODEGROUPS=""; }
+              NODEGROUPS=""
+              if ! NODEGROUPS="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text 2>&1)"; then
+                echo "Could not list node groups: $NODEGROUPS" >&2
+                NODEGROUPS=""
+              fi
               read -r -a GROUPS <<< "$NODEGROUPS"
               for NODEGROUP in "${GROUPS[@]}"; do
                 [ -n "$NODEGROUP" ] && [ "$NODEGROUP" != "None" ] || continue
@@ -149,7 +153,11 @@ jobs:
                 done
               done
               echo "Inspecting add-on update histories:" >&2
-              ADDONS="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text 2>&1)" || { echo "$ADDONS" >&2; ADDONS=""; }
+              ADDONS=""
+              if ! ADDONS="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text 2>&1)"; then
+                echo "Could not list add-ons: $ADDONS" >&2
+                ADDONS=""
+              fi
               read -r -a ADDON_NAMES <<< "$ADDONS"
               for ADDON in "${ADDON_NAMES[@]}"; do
                 [ -n "$ADDON" ] && [ "$ADDON" != "None" ] || continue
