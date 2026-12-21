@@ -140,8 +140,9 @@ jobs:
                 echo "Could not list node groups: $NODEGROUPS" >&2
                 NODEGROUPS=""
               fi
-              read -r -a GROUPS <<< "$NODEGROUPS"
-              for NODEGROUP in "${GROUPS[@]}"; do
+              NODEGROUP_ARRAY=()
+              read -r -a NODEGROUP_ARRAY <<< "$NODEGROUPS"
+              for NODEGROUP in "${NODEGROUP_ARRAY[@]}"; do
                 [ -n "$NODEGROUP" ] && [ "$NODEGROUP" != "None" ] || continue
                 echo "Node group: $NODEGROUP" >&2
                 NG_UPDATES="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$NODEGROUP" --region ap-south-1 --output json 2>&1)" || { echo "$NG_UPDATES" >&2; continue; }
