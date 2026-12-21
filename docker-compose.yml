@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_DB: gisfy
       POSTGRES_USER: gisfyuser
-      POSTGRES_PASSWORD: localpassword
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-localpassword}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -12,31 +12,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-
   backend:
     build: ./backend
-    networks:
-      default:
-        aliases:
-          - backend-service
     environment:
       DB_HOST: database
       DB_PORT: "5432"
       DB_NAME: gisfy
       DB_USER: gisfyuser
-      DB_PASSWORD: localpassword
+      DB_PASSWORD: ${DB_PASSWORD:-localpassword}
+      DB_SSL: "false"
     ports:
       - "5000:5000"
     depends_on:
       database:
         condition: service_healthy
-
   frontend:
     build: ./frontend
     ports:
       - "8080:80"
     depends_on:
       - backend
-
 volumes:
   postgres_data:
