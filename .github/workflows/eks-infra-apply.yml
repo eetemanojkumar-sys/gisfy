@@ -140,10 +140,6 @@ jobs:
           terraform import -input=false "$RESOURCE" "$ROLE_NAME"
           terraform state show "$RESOURCE"
 
-
-          terraform import -input=false "$RESOURCE" "$ROLE_NAME"
-          terraform state show "$RESOURCE"
-
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
 
