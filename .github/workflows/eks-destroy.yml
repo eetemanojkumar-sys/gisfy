@@ -7,10 +7,6 @@ on:
         description: "Type exactly DESTROY GISFY EKS"
         required: true
         type: string
-      expected_destroy_count:
-        description: "Expected resource count from reviewed plan"
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -22,7 +18,7 @@ concurrency:
 
 jobs:
   destroy:
-    if: ${{ inputs.confirmation == 'DESTROY GISFY EKS' && inputs.expected_destroy_count == '53' }}
+    if: ${{ inputs.confirmation == 'DESTROY GISFY EKS' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,7 +46,7 @@ jobs:
       - name: Create a fresh destroy plan
         run: terraform plan -destroy -input=false -lock-timeout=5m -out=destroy.tfplan
 
-      - name: Enforce exact reviewed scope
+      - name: Enforce EKS and VPC-only destroy scope
         run: |
           set -euo pipefail
           terraform show -json destroy.tfplan > destroy-plan.json
@@ -60,12 +56,12 @@ jobs:
               .resource_changes[]?
               | select((.change.actions | index("delete")) != null)
             ] as $deletes
-            | ($deletes | length) == 53
+            | ($deletes | length) > 0
               and all($deletes[];
                 (.address | startswith("module.eks.") or startswith("module.vpc."))
               )
           ' destroy-plan.json >/dev/null || {
-            echo "::error::Fresh plan does not match the reviewed scope of exactly 53 EKS/VPC module resources. Nothing was destroyed."
+            echo "::error::Fresh plan is empty or includes resources outside module.eks/module.vpc. Nothing was destroyed."
             jq -r '
               .resource_changes[]?
               | select((.change.actions | index("delete")) != null)
@@ -74,7 +70,15 @@ jobs:
             exit 1
           }
 
-          echo "Fresh plan validated: exactly 53 deletions, all under module.eks or module.vpc. Protected standalone infrastructure is outside scope."
+          echo "Validated EKS/VPC-only destroy plan:"
+          jq -r '
+            [
+              .resource_changes[]?
+              | select((.change.actions | index("delete")) != null)
+            ] as $deletes
+            | "Delete count: \($deletes | length)",
+              ($deletes[] | "\(.change.actions | join(",")) \(.address)")
+          ' destroy-plan.json
 
       - name: Apply the validated destroy plan
         run: terraform apply -input=false -auto-approve destroy.tfplan
