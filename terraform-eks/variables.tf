@@ -29,16 +29,19 @@ variable "node_instance_types" {
 }
 
 variable "node_desired_size" {
-  type    = number
-  default = 1
+  description = "Desired number of EKS worker nodes."
+  type        = number
+  default     = 2
 }
 
 variable "node_min_size" {
-  type    = number
-  default = 1
+  description = "Minimum number of EKS worker nodes."
+  type        = number
+  default     = 1
 }
 
 variable "node_max_size" {
-  type    = number
-  default = 1
+  description = "Maximum number of EKS worker nodes."
+  type        = number
+  default     = 2
 }
