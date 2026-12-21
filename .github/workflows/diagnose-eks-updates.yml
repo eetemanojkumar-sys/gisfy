@@ -33,6 +33,38 @@ jobs:
             --query 'cluster.{status:status,version:version,resourcesVpcConfig:resourcesVpcConfig}' \
             --output json
 
+          echo "===== EKS AUTHENTICATION MODE ====="
+          aws eks describe-cluster \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --query 'cluster.accessConfig' \
+            --output json
+
+          echo "===== GITHUB ACTIONS CALLER IDENTITY ====="
+          aws sts get-caller-identity --output json
+
+          echo "===== EKS ACCESS ENTRIES ====="
+          ACCESS_ENTRIES="$(aws eks list-access-entries \
+            --cluster-name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --output json)"
+          echo "$ACCESS_ENTRIES"
+
+          while IFS= read -r PRINCIPAL_ARN; do
+            [ -n "$PRINCIPAL_ARN" ] || continue
+            echo "----- Access entry: $PRINCIPAL_ARN -----"
+            aws eks describe-access-entry \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --principal-arn "$PRINCIPAL_ARN" \
+              --region "$AWS_REGION" \
+              --output json
+            aws eks list-associated-access-policies \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --principal-arn "$PRINCIPAL_ARN" \
+              --region "$AWS_REGION" \
+              --output json
+          done < <(jq -r '.accessEntries[]?' <<< "$ACCESS_ENTRIES")
+
           echo "===== CLUSTER UPDATE HISTORY ====="
           CLUSTER_UPDATES="$(aws eks list-updates \
             --name "$EKS_CLUSTER_NAME" \
