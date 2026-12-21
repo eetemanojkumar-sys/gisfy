@@ -77,23 +77,9 @@ jobs:
             terraform import -input=false "$RESOURCE" "$LOG_GROUP"
           fi
 
-          echo "Clearing the stale taint marker if present..."
-          if UNTAINT_OUTPUT="$(terraform untaint "$RESOURCE" 2>&1)"; then
-            printf '%s\n' "$UNTAINT_OUTPUT"
-          elif printf '%s\n' "$UNTAINT_OUTPUT" | grep -Fq "is not currently tainted"; then
-            echo "Resource is already untainted. Continuing."
-          else
-            printf '%s\n' "$UNTAINT_OUTPUT"
-            exit 1
-          fi
-
-          echo "Verifying Terraform state entry is no longer tainted..."
-          STATE_DETAILS="$(terraform state show "$RESOURCE")"
-          printf '%s\n' "$STATE_DETAILS"
-          if printf '%s\n' "$STATE_DETAILS" | grep -Fq '(tainted)'; then
-            echo "ERROR: CloudWatch log group is still tainted."
-            exit 1
-          fi
+          echo "Verifying the existing CloudWatch log group state..."
+          terraform state show "$RESOURCE"
+          echo "State entry verified. Terraform plan and the deletion/replacement safety check will determine whether any action is needed."
 
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
