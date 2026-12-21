@@ -59,31 +59,54 @@ jobs:
         run: |
           set -euo pipefail
           wait_for_existing_updates() {
-            local deadline=$((SECONDS + 1800))
+            local deadline=$((SECONDS + 1800)) cluster_ids nodegroups addons nodegroup addon update_id status
+            local -a ids=() groups=() addon_names=()
             while true; do
-              local in_progress=0 update_id status nodegroup addon
-              local -a update_ids=()
-              while read -r update_id; do
-                [ -n "$update_id" ] && update_ids+=("$update_id")
-              done < <(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
-              while read -r nodegroup; do
-                [ -n "$nodegroup" ] || continue
-                while read -r update_id; do
-                  [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
-              done < <(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text | tr '\t' '\n')
-              while read -r addon; do
-                [ -n "$addon" ] || continue
-                while read -r update_id; do
-                  [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
-              done < <(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text | tr '\t' '\n')
-              for update_id in "${update_ids[@]}"; do
-                status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text)"
+              local in_progress=0
+              cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text)"
+              nodegroups="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text)"
+              addons="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text)"
+              ids=()
+              groups=()
+              addon_names=()
+              read -r -a ids <<< "$cluster_ids"
+              read -r -a groups <<< "$nodegroups"
+              read -r -a addon_names <<< "$addons"
+              for update_id in "${ids[@]}"; do
+                [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
+                status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
                 if [ "$status" = "InProgress" ]; then
-                  echo "EKS update $update_id is still InProgress."
+                  echo "Cluster update $update_id is still InProgress."
                   in_progress=1
                 fi
+              done
+              for nodegroup in "${groups[@]}"; do
+                [ -n "$nodegroup" ] && [ "$nodegroup" != "None" ] || continue
+                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text)"
+                ids=()
+                read -r -a ids <<< "$cluster_ids"
+                for update_id in "${ids[@]}"; do
+                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
+                  status="$(aws eks describe-update --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
+                  if [ "$status" = "InProgress" ]; then
+                    echo "Node group $nodegroup update $update_id is still InProgress."
+                    in_progress=1
+                  fi
+                done
+              done
+              for addon in "${addon_names[@]}"; do
+                [ -n "$addon" ] && [ "$addon" != "None" ] || continue
+                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text)"
+                ids=()
+                read -r -a ids <<< "$cluster_ids"
+                for update_id in "${ids[@]}"; do
+                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
+                  status="$(aws eks describe-update --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
+                  if [ "$status" = "InProgress" ]; then
+                    echo "Add-on $addon update $update_id is still InProgress."
+                    in_progress=1
+                  fi
+                done
               done
               [ "$in_progress" -eq 0 ] && return 0
               [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for cluster, node group, or add-on updates"; return 1; }
@@ -150,34 +173,57 @@ jobs:
         run: |
           set -euo pipefail
           wait_for_existing_updates() {
-            local deadline=$((SECONDS + 1800))
+            local deadline=$((SECONDS + 1800)) cluster_ids nodegroups addons nodegroup addon update_id status
+            local -a ids=() groups=() addon_names=()
             while true; do
-              local in_progress=0 update_id status nodegroup addon
-              local -a update_ids=()
-              while read -r update_id; do
-                [ -n "$update_id" ] && update_ids+=("$update_id")
-              done < <(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
-              while read -r nodegroup; do
-                [ -n "$nodegroup" ] || continue
-                while read -r update_id; do
-                  [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
-              done < <(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text | tr '\t' '\n')
-              while read -r addon; do
-                [ -n "$addon" ] || continue
-                while read -r update_id; do
-                  [ -n "$update_id" ] && update_ids+=("$update_id")
-                done < <(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text | tr '\t' '\n')
-              done < <(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text | tr '\t' '\n')
-              for update_id in "${update_ids[@]}"; do
-                status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text)"
+              local in_progress=0
+              cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --region ap-south-1 --query 'updateIds[]' --output text)"
+              nodegroups="$(aws eks list-nodegroups --cluster-name gisfy-demo-eks --region ap-south-1 --query 'nodegroups[]' --output text)"
+              addons="$(aws eks list-addons --cluster-name gisfy-demo-eks --region ap-south-1 --query 'addons[]' --output text)"
+              ids=()
+              groups=()
+              addon_names=()
+              read -r -a ids <<< "$cluster_ids"
+              read -r -a groups <<< "$nodegroups"
+              read -r -a addon_names <<< "$addons"
+              for update_id in "${ids[@]}"; do
+                [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
+                status="$(aws eks describe-update --name gisfy-demo-eks --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
                 if [ "$status" = "InProgress" ]; then
-                  echo "EKS update $update_id is still InProgress."
+                  echo "Cluster update $update_id is still InProgress."
                   in_progress=1
                 fi
               done
+              for nodegroup in "${groups[@]}"; do
+                [ -n "$nodegroup" ] && [ "$nodegroup" != "None" ] || continue
+                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --query 'updateIds[]' --output text)"
+                ids=()
+                read -r -a ids <<< "$cluster_ids"
+                for update_id in "${ids[@]}"; do
+                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
+                  status="$(aws eks describe-update --name gisfy-demo-eks --nodegroup-name "$nodegroup" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
+                  if [ "$status" = "InProgress" ]; then
+                    echo "Node group $nodegroup update $update_id is still InProgress."
+                    in_progress=1
+                  fi
+                done
+              done
+              for addon in "${addon_names[@]}"; do
+                [ -n "$addon" ] && [ "$addon" != "None" ] || continue
+                cluster_ids="$(aws eks list-updates --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --query 'updateIds[]' --output text)"
+                ids=()
+                read -r -a ids <<< "$cluster_ids"
+                for update_id in "${ids[@]}"; do
+                  [ -n "$update_id" ] && [ "$update_id" != "None" ] || continue
+                  status="$(aws eks describe-update --name gisfy-demo-eks --addon-name "$addon" --region ap-south-1 --update-id "$update_id" --query 'update.status' --output text 2>/dev/null || true)"
+                  if [ "$status" = "InProgress" ]; then
+                    echo "Add-on $addon update $update_id is still InProgress."
+                    in_progress=1
+                  fi
+                done
+              done
               [ "$in_progress" -eq 0 ] && return 0
-              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for cluster, node group, or add-on updates before restoring allowlist"; return 1; }
+              [ "$SECONDS" -lt "$deadline" ] || { echo "::error::Timed out waiting for cluster, node group, or add-on updates"; return 1; }
               echo "Waiting 15 seconds for all EKS update types to finish..."
               sleep 15
             done
