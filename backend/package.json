@@ -1,13 +1,5 @@
 {
-  "name": "gisfy-demo-backend",
-  "version": "1.0.0",
-  "description": "Simple Express API connected to PostgreSQL",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  },
-  "dependencies": {
-    "express": "^4.21.2",
-    "pg": "^8.13.1"
-  }
+  "name":"gisfy-asset-operations-api","version":"1.0.0","description":"GISFY asset registry and field inspection API",
+  "main":"server.js","scripts":{"start":"node server.js"},
+  "dependencies":{"express":"^4.21.2","pg":"^8.13.1"}
 }
