@@ -25,6 +25,21 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Verify EKS Kubernetes version in target region
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          AVAILABLE_VERSIONS=$(aws eks describe-cluster-versions \
+            --region "$AWS_REGION" \
+            --query "clusterVersions[?clusterVersion=='1.37'].clusterVersion" \
+            --output text)
+          if [ "$AVAILABLE_VERSIONS" != "1.37" ]; then
+            echo "Kubernetes 1.37 is not available in $AWS_REGION. Returned: $AVAILABLE_VERSIONS"
+            exit 1
+          fi
+          echo "Kubernetes 1.37 is available in $AWS_REGION."
+
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
