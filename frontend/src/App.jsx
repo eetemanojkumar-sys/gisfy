@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import "./style.css";
 
 const blank = { asset_code:"",name:"",category:"Water",status:"Operational",location:"",latitude:"17.44",longitude:"78.38",description:"" };
