@@ -36,7 +36,7 @@ module "eks" {
   cluster_version = var.kubernetes_version
 
   cluster_endpoint_public_access       = true
-  cluster_endpoint_public_access_cidrs = ["106.216.206.65/32"]
+  cluster_endpoint_public_access_cidrs = ["0.0.0.0/0"]
   cluster_endpoint_private_access      = true
 
   vpc_id     = module.vpc.vpc_id
@@ -59,9 +59,15 @@ module "eks" {
   }
 
   cluster_addons = {
-    coredns    = {}
-    kube-proxy = {}
-    vpc-cni    = {}
+    coredns = {
+      addon_version = "v1.14.7-eksbuild.42"
+    }
+    kube-proxy = {
+      addon_version = "v1.37.0-eksbuild.45"
+    }
+    vpc-cni = {
+      addon_version = "v1.23.3-eksbuild.2"
+    }
   }
 
   tags = {
