@@ -147,20 +147,20 @@ jobs:
           aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
           kubectl get nodes
 
-          # Do not create/replace PostgreSQL, its PVC, StorageClass, or Secret
-          # in the application pipeline. The existing database volume must be
-          # restored and healthy before application rollout is allowed.
+          # Apply application configuration and the PostgreSQL workload using
+          # the already-bound, verified recovery PVC. Never create a new DB PVC.
           kubectl apply -f k8s/namespace.yaml
-          kubectl get configmap db-config -n "$K8S_NAMESPACE"
+          kubectl apply -f k8s/configmap.yaml
           kubectl get secret db-secret -n "$K8S_NAMESPACE"
-          kubectl get service postgres -n "$K8S_NAMESPACE"
-          kubectl get statefulset postgres -n "$K8S_NAMESPACE"
-          PVC_PHASE="$(kubectl get pvc postgres-data-postgres-0 -n "$K8S_NAMESPACE" -o jsonpath='{.status.phase}')"
+          kubectl get pvc postgres-recovery-pvc -n "$K8S_NAMESPACE"
+          PVC_PHASE="$(kubectl get pvc postgres-recovery-pvc -n "$K8S_NAMESPACE" -o jsonpath='{.status.phase}')"
           if [[ "$PVC_PHASE" != "Bound" ]]; then
-            echo "::error::PostgreSQL PVC is not Bound (current phase: ${PVC_PHASE:-missing}). Restore the existing PostgreSQL volume before deploying."
+            echo "::error::Recovered PostgreSQL PVC is not Bound (current phase: ${PVC_PHASE:-missing}). Refusing application deployment."
             exit 1
           fi
-          kubectl rollout status statefulset/postgres -n "$K8S_NAMESPACE" --timeout=2m
+          kubectl apply -f k8s/postgres.yaml
+          kubectl rollout status statefulset/postgres -n "$K8S_NAMESPACE" --timeout=5m
+          kubectl exec postgres-0 -n "$K8S_NAMESPACE" -- psql -U gisfyuser -d gisfy -tAc "SELECT 'assets=' || COUNT(*) FROM assets UNION ALL SELECT 'inspections=' || COUNT(*) FROM inspections"
 
           sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
             k8s/backend.yaml > /tmp/gisfy-backend.yaml
