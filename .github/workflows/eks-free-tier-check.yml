@@ -1,0 +1,68 @@
+name: GISFY EKS Free Tier Eligibility Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  EKS_CLUSTER_NAME: gisfy-demo-eks
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Read EC2 Free Tier eligibility and EKS node group state
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== AWS ACCOUNT ====="
+          aws sts get-caller-identity --output json
+
+          echo "===== INSTANCE TYPES ELIGIBLE FOR THIS ACCOUNT'S FREE TIER FILTER ====="
+          aws ec2 describe-instance-types \
+            --region "$AWS_REGION" \
+            --filters Name=free-tier-eligible,Values=true \
+            --query 'InstanceTypes[].{Type:InstanceType,vCPU:VCpuInfo.DefaultVCpus,MemoryMiB:MemoryInfo.SizeInMiB,Architectures:ProcessorInfo.SupportedArchitectures}' \
+            --output table
+
+          echo "===== CHECK REQUESTED INSTANCE TYPE ====="
+          aws ec2 describe-instance-types \
+            --region "$AWS_REGION" \
+            --instance-types m7i.large \
+            --query 'InstanceTypes[].{Type:InstanceType,vCPU:VCpuInfo.DefaultVCpus,MemoryMiB:MemoryInfo.SizeInMiB,Architectures:ProcessorInfo.SupportedArchitectures}' \
+            --output json
+
+          echo "===== INSTANCE TYPE OFFERINGS IN THIS REGION ====="
+          aws ec2 describe-instance-type-offerings \
+            --region "$AWS_REGION" \
+            --location-type region \
+            --filters Name=instance-type,Values=m7i.large,t3.micro,t3.small,t4g.micro,t4g.small,c7i-flex.large,m7i-flex.large \
+            --query 'InstanceTypeOfferings[].InstanceType' \
+            --output table
+
+          echo "===== CURRENT EKS NODE GROUPS ====="
+          NODEGROUPS="$(aws eks list-nodegroups --cluster-name "$EKS_CLUSTER_NAME" --region "$AWS_REGION" --output json)"
+          echo "$NODEGROUPS"
+          while IFS= read -r NODEGROUP; do
+            [ -n "$NODEGROUP" ] || continue
+            echo "----- $NODEGROUP -----"
+            aws eks describe-nodegroup \
+              --cluster-name "$EKS_CLUSTER_NAME" \
+              --nodegroup-name "$NODEGROUP" \
+              --region "$AWS_REGION" \
+              --query 'nodegroup.{status:status,instanceTypes:instanceTypes,scaling:scalingConfig,health:health,createdAt:createdAt}' \
+              --output json
+          done < <(jq -r '.nodegroups[]?' <<< "$NODEGROUPS")
+
+          echo "===== READ-ONLY CHECK COMPLETE — NO AWS RESOURCES MODIFIED ====="
