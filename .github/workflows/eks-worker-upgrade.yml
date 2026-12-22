@@ -78,7 +78,10 @@ jobs:
           after = rc.get("change", {}).get("after") or {}
           if after.get("instance_types") != ["m7i.large"]:
               raise SystemExit(f"Refusing apply: unexpected instance types: {after.get('instance_types')}")
-          if after.get("scaling_config", {}).get("desired_size") != 2:
+          scaling = after.get("scaling_config") or {}
+          if isinstance(scaling, list):
+              scaling = scaling[0] if scaling else {}
+          if scaling.get("desired_size") != 2:
               raise SystemExit("Refusing apply: desired worker count is not 2")
 
           print("Verified: only the existing EKS managed node group will be replaced.")
