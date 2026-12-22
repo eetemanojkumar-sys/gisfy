@@ -19,7 +19,7 @@ env:
   K8S_NAMESPACE: gisfy-demo
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -53,88 +53,119 @@ jobs:
           push: true
           tags: ${{ secrets.DOCKER_USERNAME }}/gisfy-frontend:${{ github.sha }}
 
-      - name: Configure AWS credentials
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials using OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Allow public access to the EKS API
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          CONFIG="$(aws eks describe-cluster \
-            --name "$EKS_CLUSTER_NAME" \
-            --region "$AWS_REGION" \
-            --query 'cluster.resourcesVpcConfig' \
-            --output json)"
-
-          CURRENT_CIDRS="$(jq -c '.publicAccessCidrs // []' <<< "$CONFIG")"
-          if jq -e 'index("0.0.0.0/0") != null' <<< "$CURRENT_CIDRS" >/dev/null; then
-            echo "EKS public API already allows 0.0.0.0/0; no change needed."
-            exit 0
-          fi
-
-          jq '{endpointPublicAccess: true, endpointPrivateAccess: true, publicAccessCidrs: ["0.0.0.0/0"]}' \
-            <<< "$CONFIG" > /tmp/eks-vpc-config.json
-
-          UPDATE_ID="$(aws eks update-cluster-config \
-            --name "$EKS_CLUSTER_NAME" \
-            --region "$AWS_REGION" \
-            --resources-vpc-config file:///tmp/eks-vpc-config.json \
-            --query 'update.id' --output text)"
-
-          echo "Waiting for EKS endpoint update: $UPDATE_ID"
-          while true; do
-            STATUS="$(aws eks describe-update \
-              --name "$EKS_CLUSTER_NAME" \
-              --region "$AWS_REGION" \
-              --update-id "$UPDATE_ID" \
-              --query 'update.status' --output text)"
-            echo "EKS update status: $STATUS"
-            case "$STATUS" in
-              Successful) break ;;
-              Failed|Cancelled)
-                aws eks describe-update --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION" --update-id "$UPDATE_ID" --output json
-                exit 1
-                ;;
-              *) sleep 15 ;;
-            esac
-          done
 
       - name: Deploy application to EKS
         env:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+
+          # Temporarily allow only this GitHub runner's public IP to reach
+          # the EKS public API. Restore the original CIDR allowlist on exit.
+          ORIGINAL_VPC_CONFIG="$(aws eks describe-cluster \
+            --name "$EKS_CLUSTER_NAME" \
+            --region "$AWS_REGION" \
+            --query 'cluster.resourcesVpcConfig' \
+            --output json)"
+          ORIGINAL_CIDRS="$(jq -c '.publicAccessCidrs // []' <<< "$ORIGINAL_VPC_CONFIG")"
+          RUNNER_IP="$(curl -fsS https://checkip.amazonaws.com | tr -d '\r\n')"
+          RUNNER_CIDR="${RUNNER_IP}/32"
+          CURRENT_CIDRS="$(jq -c '.publicAccessCidrs // []' <<< "$ORIGINAL_VPC_CONFIG")"
+          ACCESS_CHANGED=false
+
+          wait_for_eks_update() {
+            local update_id="$1"
+            for attempt in $(seq 1 80); do
+              local status
+              status="$(aws eks describe-update \
+                --name "$EKS_CLUSTER_NAME" \
+                --region "$AWS_REGION" \
+                --update-id "$update_id" \
+                --query 'update.status' --output text)"
+              echo "EKS endpoint update status: $status"
+              case "$status" in
+                Successful) return 0 ;;
+                Failed|Cancelled)
+                  aws eks describe-update --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION" --update-id "$update_id" --output json
+                  return 1
+                  ;;
+              esac
+              sleep 15
+            done
+            echo "::error::Timed out waiting for EKS endpoint update"
+            return 1
+          }
+
+          restore_access() {
+            if [[ "$ACCESS_CHANGED" != true ]]; then
+              return 0
+            fi
+            echo "Restoring the original EKS public API CIDR allowlist..."
+            jq --argjson cidrs "$ORIGINAL_CIDRS" \
+              '{endpointPublicAccess: .endpointPublicAccess, endpointPrivateAccess: .endpointPrivateAccess, publicAccessCidrs: $cidrs}' \
+              <<< "$ORIGINAL_VPC_CONFIG" > /tmp/eks-restore-vpc-config.json
+            local restore_id
+            restore_id="$(aws eks update-cluster-config \
+              --name "$EKS_CLUSTER_NAME" \
+              --region "$AWS_REGION" \
+              --resources-vpc-config file:///tmp/eks-restore-vpc-config.json \
+              --query 'update.id' --output text)"
+            wait_for_eks_update "$restore_id"
+          }
+          trap restore_access EXIT
+
+          if jq -e --arg cidr "$RUNNER_CIDR" 'index($cidr) != null' <<< "$CURRENT_CIDRS" >/dev/null; then
+            echo "GitHub runner IP is already in the EKS allowlist."
+          else
+            MERGED_CIDRS="$(jq -c --arg cidr "$RUNNER_CIDR" '. + [$cidr] | unique' <<< "$CURRENT_CIDRS")"
+            jq --argjson cidrs "$MERGED_CIDRS" \
+              '{endpointPublicAccess: true, endpointPrivateAccess: .endpointPrivateAccess, publicAccessCidrs: $cidrs}' \
+              <<< "$ORIGINAL_VPC_CONFIG" > /tmp/eks-runner-vpc-config.json
+            UPDATE_ID="$(aws eks update-cluster-config \
+              --name "$EKS_CLUSTER_NAME" \
+              --region "$AWS_REGION" \
+              --resources-vpc-config file:///tmp/eks-runner-vpc-config.json \
+              --query 'update.id' --output text)"
+            ACCESS_CHANGED=true
+            wait_for_eks_update "$UPDATE_ID"
+          fi
 
           aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
           kubectl get nodes
 
+          # Do not create/replace PostgreSQL, its PVC, StorageClass, or Secret
+          # in the application pipeline. The existing database volume must be
+          # restored and healthy before application rollout is allowed.
           kubectl apply -f k8s/namespace.yaml
-          kubectl apply -f k8s/storage.yaml
-          kubectl apply -f k8s/configmap.yaml
-
-          if ! kubectl get secret db-secret -n "$K8S_NAMESPACE" >/dev/null 2>&1; then
-            DB_PASSWORD="$(openssl rand -hex 24)"
-            kubectl create secret generic db-secret \
-              -n "$K8S_NAMESPACE" \
-              --from-literal=DB_PASSWORD="$DB_PASSWORD"
-          else
-            echo "Keeping existing database secret."
+          kubectl get configmap db-config -n "$K8S_NAMESPACE"
+          kubectl get secret db-secret -n "$K8S_NAMESPACE"
+          kubectl get service postgres -n "$K8S_NAMESPACE"
+          kubectl get statefulset postgres -n "$K8S_NAMESPACE"
+          PVC_PHASE="$(kubectl get pvc postgres-data-postgres-0 -n "$K8S_NAMESPACE" -o jsonpath='{.status.phase}')"
+          if [[ "$PVC_PHASE" != "Bound" ]]; then
+            echo "::error::PostgreSQL PVC is not Bound (current phase: ${PVC_PHASE:-missing}). Restore the existing PostgreSQL volume before deploying."
+            exit 1
           fi
+          kubectl rollout status statefulset/postgres -n "$K8S_NAMESPACE" --timeout=2m
 
-          sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
-            k8s/postgres.yaml > /tmp/gisfy-postgres.yaml
           sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
             k8s/backend.yaml > /tmp/gisfy-backend.yaml
           sed "s|YOUR_DOCKERHUB_USER|$DOCKER_USERNAME|g; s|REPLACE_WITH_COMMIT_SHA|${GITHUB_SHA}|g" \
             k8s/frontend.yaml > /tmp/gisfy-frontend.yaml
-
-          kubectl apply -f /tmp/gisfy-postgres.yaml
-          kubectl rollout status statefulset/postgres -n "$K8S_NAMESPACE" --timeout=10m
 
           kubectl apply -f /tmp/gisfy-backend.yaml
           kubectl apply -f /tmp/gisfy-frontend.yaml
@@ -142,7 +173,7 @@ jobs:
           kubectl rollout status deployment/backend -n "$K8S_NAMESPACE" --timeout=8m
           kubectl rollout status deployment/frontend -n "$K8S_NAMESPACE" --timeout=8m
 
-          echo "=== GISFY workloads ==="
+          echo "=== GISFY application workloads ==="
           kubectl get pods,services,pvc -n "$K8S_NAMESPACE"
           echo "=== Frontend LoadBalancer ==="
           kubectl get service frontend-service -n "$K8S_NAMESPACE" -o wide
