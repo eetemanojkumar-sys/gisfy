@@ -58,30 +58,44 @@ jobs:
           from pathlib import Path
 
           plan = json.loads(Path("tfplan.json").read_text())
-          changes = {
-              rc["address"]: rc
-              for rc in plan.get("resource_changes", [])
+          changes = [
+              rc for rc in plan.get("resource_changes", [])
               if rc.get("change", {}).get("actions") != ["no-op"]
-          }
+          ]
 
           node_group = 'module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
           public_subnets = {
               "module.vpc.aws_subnet.public[0]",
               "module.vpc.aws_subnet.public[1]",
           }
-          expected = {node_group} | public_subnets
+          allowed_addresses = {node_group} | public_subnets
+          actual_addresses = {rc.get("address") for rc in changes}
 
-          if set(changes) != expected:
+          if actual_addresses != allowed_addresses:
               raise SystemExit(
-                  "Refusing apply: expected only the EKS worker replacement and "
-                  f"two public-subnet public-IP updates. Actual changes: {sorted(changes)}"
+                  "Refusing apply: unexpected resource changes. "
+                  f"Expected {sorted(allowed_addresses)}, got {sorted(actual_addresses)}"
               )
 
-          node = changes[node_group]
-          actions = node.get("change", {}).get("actions", [])
-          if sorted(actions) != ["create", "delete"]:
-              raise SystemExit(f"Refusing apply: expected worker node group replacement, got {actions}")
+          node_changes = [rc for rc in changes if rc.get("address") == node_group]
+          replacements = [
+              rc for rc in node_changes
+              if sorted(rc.get("change", {}).get("actions", [])) == ["create", "delete"]
+          ]
+          deposed_deletes = [
+              rc for rc in node_changes
+              if rc.get("change", {}).get("actions", []) == ["delete"]
+              and rc.get("deposed")
+          ]
 
+          if len(replacements) != 1 or len(deposed_deletes) != 1 or len(node_changes) != 2:
+              details = [
+                  {"actions": rc.get("change", {}).get("actions"), "deposed": rc.get("deposed")}
+                  for rc in node_changes
+              ]
+              raise SystemExit(f"Refusing apply: unexpected worker replacement/deposed cleanup plan: {details}")
+
+          node = replacements[0]
           after = node.get("change", {}).get("after") or {}
           if after.get("instance_types") != ["m7i-flex.large"]:
               raise SystemExit(f"Refusing apply: unexpected instance types: {after.get('instance_types')}")
@@ -90,10 +104,17 @@ jobs:
               scaling = scaling[0] if scaling else {}
           if scaling.get("desired_size") != 2:
               raise SystemExit("Refusing apply: desired worker count is not 2")
+          if set(after.get("subnet_ids") or []) != {
+              "subnet-0544c6c803dd58fae",
+              "subnet-0ed4eb2744ff5262d",
+          }:
+              raise SystemExit(f"Refusing apply: workers are not targeting the two existing public subnets: {after.get('subnet_ids')}")
 
           for address in sorted(public_subnets):
-              rc = changes[address]
-              change = rc.get("change", {})
+              matches = [rc for rc in changes if rc.get("address") == address]
+              if len(matches) != 1:
+                  raise SystemExit(f"Refusing apply: expected one change for {address}")
+              change = matches[0].get("change", {})
               if change.get("actions") != ["update"]:
                   raise SystemExit(f"Refusing apply: expected in-place subnet update for {address}")
               before = dict(change.get("before") or {})
@@ -107,8 +128,8 @@ jobs:
               if before != after:
                   raise SystemExit(f"Refusing apply: additional subnet attribute changes detected for {address}")
 
-          print("Verified: only the EKS worker group replacement and public-IP auto-assignment on the two existing public subnets will change.")
-          print("Target: two m7i-flex.large workers. No VPC, RDS, cluster, IAM, or other resource changes are permitted.")
+          print("Verified: one m7i-flex.large worker-group replacement, one deposed-object cleanup, and public-IP auto-assignment updates on the two existing public subnets.")
+          print("Target: two workers in public subnets. No VPC recreation, RDS, EKS cluster, IAM, or unrelated resource changes are permitted.")
           PY
 
       - name: Apply the exact verified plan
