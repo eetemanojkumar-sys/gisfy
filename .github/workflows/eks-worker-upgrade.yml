@@ -1,0 +1,98 @@
+name: GISFY EKS Worker Upgrade
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: gisfy-eks-terraform
+  cancel-in-progress: false
+
+jobs:
+  upgrade-workers:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform-eks
+    steps:
+      - name: Checkout EKS feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/gisfy-asset-management-eks
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      - name: Verify remote state and initialize
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws s3api head-object \
+            --bucket gisfy-terraform-state-889495935417-ap-south-1 \
+            --key gisfy/eks/terraform.tfstate \
+            --region "$AWS_REGION"
+          terraform init -input=false
+          terraform state list
+
+      - name: Create fresh saved plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Enforce worker-only replacement
+        shell: bash
+        run: |
+          set -euo pipefail
+          terraform show -json tfplan > tfplan.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          plan = json.loads(Path("tfplan.json").read_text())
+          changes = [
+              rc for rc in plan.get("resource_changes", [])
+              if rc.get("change", {}).get("actions") != ["no-op"]
+          ]
+          expected = 'module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
+
+          if len(changes) != 1:
+              raise SystemExit(f"Refusing apply: expected exactly one changed resource, found {len(changes)}")
+
+          rc = changes[0]
+          actions = rc.get("change", {}).get("actions", [])
+          if rc.get("address") != expected:
+              raise SystemExit(f"Refusing apply: unexpected resource change: {rc.get('address')}")
+
+          if sorted(actions) != ["create", "delete"]:
+              raise SystemExit(f"Refusing apply: expected replacement only, got actions {actions}")
+
+          after = rc.get("change", {}).get("after") or {}
+          if after.get("instance_types") != ["m7i.large"]:
+              raise SystemExit(f"Refusing apply: unexpected instance types: {after.get('instance_types')}")
+          if after.get("scaling_config", {}).get("desired_size") != 2:
+              raise SystemExit("Refusing apply: desired worker count is not 2")
+
+          print("Verified: only the existing EKS managed node group will be replaced.")
+          print("Target: two m7i.large workers. No other resource changes are present.")
+          PY
+
+      - name: Apply the exact verified plan
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Verify managed node group
+        shell: bash
+        run: |
+          set -euo pipefail
+          aws eks list-nodegroups \
+            --cluster-name gisfy-demo-eks \
+            --region "$AWS_REGION" \
+            --output table
