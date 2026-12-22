@@ -25,6 +25,22 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Verify existing remote Terraform state
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set -euo pipefail
+          STATE_BUCKET="gisfy-terraform-state-889495935417-ap-south-1"
+          STATE_KEY="gisfy/eks/terraform.tfstate"
+
+          echo "Checking existing Terraform state object..."
+          aws s3api head-object \
+            --bucket "$STATE_BUCKET" \
+            --key "$STATE_KEY" \
+            --region "$AWS_REGION"
+
+          echo "Existing remote state object is present. No state creation or migration will be attempted."
+
       - name: Verify EKS Kubernetes version in target region
         env:
           AWS_REGION: ${{ vars.AWS_REGION }}
@@ -46,7 +62,19 @@ jobs:
           terraform_version: 1.10.5
 
       - name: Terraform Init
-        run: terraform init
+        run: terraform init -input=false
+
+      - name: Verify resources loaded from existing state
+        run: |
+          set -euo pipefail
+          echo "Terraform state resource addresses:"
+          terraform state list
+          RESOURCE_COUNT=$(terraform state list | wc -l)
+          if [ "$RESOURCE_COUNT" -eq 0 ]; then
+            echo "::error::Remote state is empty. Refusing to generate an infrastructure plan."
+            exit 1
+          fi
+          echo "Loaded $RESOURCE_COUNT resource addresses from the existing remote state."
 
       - name: Terraform Format Check
         run: terraform fmt -check -recursive
@@ -55,4 +83,4 @@ jobs:
         run: terraform validate
 
       - name: Terraform Plan
-        run: terraform plan -input=false
+        run: terraform plan -input=false -lock-timeout=5m
