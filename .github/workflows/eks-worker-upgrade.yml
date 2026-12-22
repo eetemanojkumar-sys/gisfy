@@ -76,7 +76,7 @@ jobs:
               raise SystemExit(f"Refusing apply: expected replacement only, got actions {actions}")
 
           after = rc.get("change", {}).get("after") or {}
-          if after.get("instance_types") != ["m7i.large"]:
+          if after.get("instance_types") != ["m7i-flex.large"]:
               raise SystemExit(f"Refusing apply: unexpected instance types: {after.get('instance_types')}")
           scaling = after.get("scaling_config") or {}
           if isinstance(scaling, list):
@@ -85,7 +85,7 @@ jobs:
               raise SystemExit("Refusing apply: desired worker count is not 2")
 
           print("Verified: only the existing EKS managed node group will be replaced.")
-          print("Target: two m7i.large workers. No other resource changes are present.")
+          print("Target: two m7i-flex.large workers. No other resource changes are present.")
           PY
 
       - name: Apply the exact verified plan
