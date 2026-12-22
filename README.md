@@ -1,4 +1,4 @@
-# GISFY Asset Operations by manoj
+# GISFY Asset Operations by manoj kumar
 
 A geospatial asset registry and field-inspection application built with React, Node.js/Express and PostgreSQL. It supports local Docker Compose and Kubernetes deployment on Amazon EKS.
 
