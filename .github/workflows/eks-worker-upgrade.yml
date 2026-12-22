@@ -48,7 +48,7 @@ jobs:
       - name: Create fresh saved plan
         run: terraform plan -input=false -out=tfplan
 
-      - name: Enforce worker-only replacement
+      - name: Enforce worker and public-subnet changes only
         shell: bash
         run: |
           set -euo pipefail
@@ -58,24 +58,31 @@ jobs:
           from pathlib import Path
 
           plan = json.loads(Path("tfplan.json").read_text())
-          changes = [
-              rc for rc in plan.get("resource_changes", [])
+          changes = {
+              rc["address"]: rc
+              for rc in plan.get("resource_changes", [])
               if rc.get("change", {}).get("actions") != ["no-op"]
-          ]
-          expected = 'module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
+          }
 
-          if len(changes) != 1:
-              raise SystemExit(f"Refusing apply: expected exactly one changed resource, found {len(changes)}")
+          node_group = 'module.eks.module.eks_managed_node_group["gisfy_workers"].aws_eks_node_group.this[0]'
+          public_subnets = {
+              "module.vpc.aws_subnet.public[0]",
+              "module.vpc.aws_subnet.public[1]",
+          }
+          expected = {node_group} | public_subnets
 
-          rc = changes[0]
-          actions = rc.get("change", {}).get("actions", [])
-          if rc.get("address") != expected:
-              raise SystemExit(f"Refusing apply: unexpected resource change: {rc.get('address')}")
+          if set(changes) != expected:
+              raise SystemExit(
+                  "Refusing apply: expected only the EKS worker replacement and "
+                  f"two public-subnet public-IP updates. Actual changes: {sorted(changes)}"
+              )
 
+          node = changes[node_group]
+          actions = node.get("change", {}).get("actions", [])
           if sorted(actions) != ["create", "delete"]:
-              raise SystemExit(f"Refusing apply: expected replacement only, got actions {actions}")
+              raise SystemExit(f"Refusing apply: expected worker node group replacement, got {actions}")
 
-          after = rc.get("change", {}).get("after") or {}
+          after = node.get("change", {}).get("after") or {}
           if after.get("instance_types") != ["m7i-flex.large"]:
               raise SystemExit(f"Refusing apply: unexpected instance types: {after.get('instance_types')}")
           scaling = after.get("scaling_config") or {}
@@ -84,8 +91,24 @@ jobs:
           if scaling.get("desired_size") != 2:
               raise SystemExit("Refusing apply: desired worker count is not 2")
 
-          print("Verified: only the existing EKS managed node group will be replaced.")
-          print("Target: two m7i-flex.large workers. No other resource changes are present.")
+          for address in sorted(public_subnets):
+              rc = changes[address]
+              change = rc.get("change", {})
+              if change.get("actions") != ["update"]:
+                  raise SystemExit(f"Refusing apply: expected in-place subnet update for {address}")
+              before = dict(change.get("before") or {})
+              after = dict(change.get("after") or {})
+              if before.get("map_public_ip_on_launch") is not False:
+                  raise SystemExit(f"Refusing apply: unexpected previous public-IP setting for {address}")
+              if after.get("map_public_ip_on_launch") is not True:
+                  raise SystemExit(f"Refusing apply: public IP auto-assignment is not enabled for {address}")
+              before.pop("map_public_ip_on_launch", None)
+              after.pop("map_public_ip_on_launch", None)
+              if before != after:
+                  raise SystemExit(f"Refusing apply: additional subnet attribute changes detected for {address}")
+
+          print("Verified: only the EKS worker group replacement and public-IP auto-assignment on the two existing public subnets will change.")
+          print("Target: two m7i-flex.large workers. No VPC, RDS, cluster, IAM, or other resource changes are permitted.")
           PY
 
       - name: Apply the exact verified plan
